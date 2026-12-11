@@ -100,7 +100,7 @@ A local-first Windows desktop application for archiving, describing, and restori
 ```text
 <Archive Root>/                    # e.g. Documents\Family Archive — portable as a whole
 ├── archive.db                     # SQLite database (WAL)
-├── originals/                     # READ-ONLY vault: <sha256-prefix>/<uuid>.<ext> + <uuid>.xmp sidecar
+├── originals/                     # READ-ONLY vault: <sha256[:2]>/<sha256>.<ext> + .xmp sidecar (content-addressed: re-running an interrupted import is safe)
 ├── derivatives/                   # Restored/colorized/edited versions (metadata embedded)
 ├── cache/
 │   ├── thumbs/                    # ~400px WebP (regenerable)

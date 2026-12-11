@@ -11,8 +11,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, imaging, importer, jobs  # noqa: F401  (importer registers its job handler)
+from . import __version__, imaging, importer, jobs, metadata, xmp  # noqa: F401  (importer registers its job handler)
 from .archive import Archive, ArchiveError, open_or_create
+from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
 from .state import state
 
@@ -176,14 +177,49 @@ _SORTS = {
 }
 
 
+def _fts_query(text: str) -> str | None:
+    words = [w.replace('"', "") for w in text.split()]
+    words = [w for w in words if w]
+    return " ".join(f'"{w}"*' for w in words) or None
+
+
 @app.get("/api/photos")
-def list_photos(sort: str = "imported"):
+def list_photos(
+    sort: str = "imported",
+    q: str = "",
+    person: int | None = None,
+    tag: int | None = None,
+    decade: int | None = None,
+    missing: str = "",
+):
     order = _SORTS.get(sort, _SORTS["imported"])
+    where = ["p.trashed_at IS NULL", "p.is_back_scan = 0"]
+    args: list = []
+    if match := _fts_query(q):
+        where.append("p.id IN (SELECT rowid FROM photos_fts WHERE photos_fts MATCH ?)")
+        args.append(match)
+    if person is not None:
+        where.append("p.id IN (SELECT photo_id FROM photo_persons WHERE person_id = ?)")
+        args.append(person)
+    if tag is not None:
+        where.append("p.id IN (SELECT photo_id FROM photo_tags WHERE tag_id = ?)")
+        args.append(tag)
+    if decade is not None:
+        where.append("p.sort_date_start <= ? AND p.sort_date_end >= ?")
+        args += [f"{decade + 9}-12-31", f"{decade}-01-01"]
+    if missing == "date":
+        where.append("p.sort_date_start IS NULL")
+    elif missing == "story":
+        where.append("p.description = ''")
+    elif missing == "people":
+        where.append("p.id NOT IN (SELECT photo_id FROM photo_persons)")
+    elif missing == "flagged":
+        where.append("p.needs_info = 1")
     with require_archive().db() as conn:
         rows = conn.execute(
             "SELECT p.id, p.sha256, p.title, p.fuzzy_date_display, p.width, p.height, "
-            "p.original_filename FROM photos p "
-            f"WHERE p.trashed_at IS NULL AND p.is_back_scan = 0 ORDER BY {order}"
+            f"p.original_filename FROM photos p WHERE {' AND '.join(where)} ORDER BY {order}",
+            args,
         ).fetchall()
     return {
         "photos": [
@@ -211,8 +247,136 @@ def _photo_row(archive: Archive, photo_id: int):
 
 @app.get("/api/photos/{photo_id}")
 def get_photo(photo_id: int):
-    row = _photo_row(require_archive(), photo_id)
-    return dict(row)
+    with require_archive().db() as conn:
+        detail = metadata.photo_detail(conn, photo_id)
+    if detail is None:
+        raise HTTPException(404, "That photo isn't in the archive.")
+    return detail
+
+
+class PhotoUpdate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    location: str | None = None
+    date_text: str | None = None
+    date_source: str | None = None
+    needs_info: bool | None = None
+    people: list[str] | None = None
+    tags: list[str] | None = None
+
+
+def _run_edit(photo_ids: list[int], changes: dict, add=None, remove=None) -> list[int]:
+    archive = require_archive()
+    try:
+        with archive.db() as conn:
+            changed = metadata.apply_edit(conn, photo_ids, changes, add, remove)
+    except DateParseError as e:
+        raise HTTPException(400, str(e))
+    xmp.write_sidecars(archive, changed)
+    return changed
+
+
+@app.patch("/api/photos/{photo_id}")
+def update_photo(photo_id: int, req: PhotoUpdate):
+    _photo_row(require_archive(), photo_id)
+    _run_edit([photo_id], req.model_dump(exclude_none=True))
+    return get_photo(photo_id)
+
+
+class BulkEdit(BaseModel):
+    ids: list[int]
+    set: PhotoUpdate = PhotoUpdate()
+    add_people: list[str] = []
+    remove_people: list[str] = []
+    add_tags: list[str] = []
+    remove_tags: list[str] = []
+
+
+@app.post("/api/photos/bulk")
+def bulk_edit(req: BulkEdit):
+    if not req.ids:
+        raise HTTPException(400, "No photos were selected.")
+    changes = req.set.model_dump(exclude_none=True)
+    changes.pop("people", None)  # bulk edits add/remove people rather than replacing them
+    changes.pop("tags", None)
+    changed = _run_edit(
+        req.ids,
+        changes,
+        add={"people": req.add_people, "tags": req.add_tags},
+        remove={"people": req.remove_people, "tags": req.remove_tags},
+    )
+    return {"changed": len(changed)}
+
+
+@app.get("/api/dates/parse")
+def parse_date_text(text: str = ""):
+    return describe_text(text)
+
+
+@app.get("/api/history/last")
+def history_last():
+    with require_archive().db() as conn:
+        return {"last": metadata.last_change(conn)}
+
+
+@app.post("/api/history/undo")
+def history_undo():
+    archive = require_archive()
+    with archive.db() as conn:
+        result = metadata.undo_last(conn)
+    if result is None:
+        raise HTTPException(400, "There's nothing to undo.")
+    summary, photo_ids = result
+    xmp.write_sidecars(archive, photo_ids)
+    with archive.db() as conn:
+        last = metadata.last_change(conn)
+    return {"undone": summary, "photo_ids": photo_ids, "last": last}
+
+
+@app.get("/api/facets")
+def facets():
+    with require_archive().db() as conn:
+        live = "p.trashed_at IS NULL AND p.is_back_scan = 0"
+        people = conn.execute(
+            "SELECT pe.id, pe.name, COUNT(p.id) AS n FROM persons pe "
+            f"JOIN photo_persons pp ON pp.person_id = pe.id JOIN photos p ON p.id = pp.photo_id AND {live} "
+            "GROUP BY pe.id ORDER BY pe.name COLLATE NOCASE"
+        ).fetchall()
+        tags = conn.execute(
+            "SELECT t.id, t.name, COUNT(p.id) AS n FROM tags t "
+            f"JOIN photo_tags pt ON pt.tag_id = t.id JOIN photos p ON p.id = pt.photo_id AND {live} "
+            "GROUP BY t.id ORDER BY t.name COLLATE NOCASE"
+        ).fetchall()
+        places = conn.execute(
+            f"SELECT location, COUNT(*) AS n FROM photos p WHERE {live} AND location != '' "
+            "GROUP BY location COLLATE NOCASE ORDER BY location COLLATE NOCASE"
+        ).fetchall()
+        spans = conn.execute(
+            f"SELECT substr(sort_date_start, 1, 4), substr(sort_date_end, 1, 4) FROM photos p "
+            f"WHERE {live} AND sort_date_start IS NOT NULL"
+        ).fetchall()
+        missing = conn.execute(
+            "SELECT "
+            "SUM(sort_date_start IS NULL), SUM(description = ''), SUM(needs_info = 1), "
+            "SUM(id NOT IN (SELECT photo_id FROM photo_persons)) "
+            f"FROM photos p WHERE {live}"
+        ).fetchone()
+    decades: dict[int, int] = {}
+    for start, end in spans:
+        for d in range(int(start) // 10 * 10, int(end) // 10 * 10 + 1, 10):
+            decades[d] = decades.get(d, 0) + 1
+    return {
+        "people": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in people],
+        "tags": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in tags],
+        "places": [{"name": r["location"], "count": r["n"]} for r in places],
+        "decades": [{"decade": d, "count": n} for d, n in sorted(decades.items())],
+        "missing": {
+            "date": missing[0] or 0,
+            "story": missing[1] or 0,
+            "flagged": missing[2] or 0,
+            "people": missing[3] or 0,
+        },
+    }
 
 
 def _display_file(photo_id: int, kind: str) -> FileResponse:

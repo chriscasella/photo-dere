@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Iterator
 
-from . import imaging
+from . import imaging, xmp
 from .archive import Archive
 from .jobs import JobCancelled, JobContext, handler
 
@@ -143,7 +143,7 @@ def import_file(archive: Archive, src: Path) -> str:
 
     try:
         with archive.db() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO photos (uuid, sha256, original_path, original_filename, source_folder, "
                 "file_size, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -157,8 +157,19 @@ def import_file(archive: Archive, src: Path) -> str:
                     info.height,
                 ),
             )
+            photo_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO photos_fts (rowid, filename) VALUES (?, ?)", (photo_id, src.name)
+            )
+            row = dict(conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone())
     except sqlite3.IntegrityError:
         return "duplicates"
+
+    # Provenance (original name and folder) goes on disk right away.
+    try:
+        xmp.write_sidecar(archive, row, [], [])
+    except OSError:
+        log.exception("Could not write XMP sidecar for %s", rel)
     return "imported"
 
 

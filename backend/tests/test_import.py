@@ -52,7 +52,8 @@ def test_import_folder(archive, scans):
 
     # Broken file left nothing behind in the vault.
     vault_files = [p for p in archive.path("originals").rglob("*") if p.is_file()]
-    assert len(vault_files) == 6
+    assert len([p for p in vault_files if p.suffix != ".xmp"]) == 6
+    assert len([p for p in vault_files if p.suffix == ".xmp"]) == 6
 
 
 def test_reimport_is_all_duplicates(archive, scans):

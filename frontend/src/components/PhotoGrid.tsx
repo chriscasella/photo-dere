@@ -5,7 +5,9 @@ import { thumbUrl, type PhotoSummary } from "../api";
 interface Props {
   photos: PhotoSummary[];
   tileSize: number;
-  onOpen: (index: number) => void;
+  selectMode: boolean;
+  selected: Set<number>;
+  onTileClick: (index: number, e: React.MouseEvent) => void;
 }
 
 const GAP = 14;
@@ -24,7 +26,7 @@ function useWidth(ref: React.RefObject<HTMLElement | null>) {
   return width;
 }
 
-export default function PhotoGrid({ photos, tileSize, onOpen }: Props) {
+export default function PhotoGrid({ photos, tileSize, selectMode, selected, onTileClick }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const width = useWidth(innerRef);
@@ -62,19 +64,24 @@ export default function PhotoGrid({ photos, tileSize, onOpen }: Props) {
                   gap: GAP,
                 }}
               >
-                {items.map((p, i) => (
-                  <button
-                    key={p.id}
-                    className="tile"
-                    onClick={() => onOpen(start + i)}
-                    title={p.title || p.filename}
-                  >
-                    <div className="tile-image" style={{ height: cell }}>
-                      <img src={thumbUrl(p)} alt={p.title || p.filename} loading="lazy" decoding="async" draggable={false} />
-                    </div>
-                    <div className="tile-caption">{p.title || p.date || " "}</div>
-                  </button>
-                ))}
+                {items.map((p, i) => {
+                  const isSelected = selected.has(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      className={`tile${isSelected ? " selected" : ""}`}
+                      onClick={(e) => onTileClick(start + i, e)}
+                      title={p.title || p.filename}
+                      aria-pressed={selectMode ? isSelected : undefined}
+                    >
+                      <div className="tile-image" style={{ height: cell }}>
+                        <img src={thumbUrl(p)} alt={p.title || p.filename} loading="lazy" decoding="async" draggable={false} />
+                        {selectMode && <span className="tile-check" aria-hidden="true">{isSelected ? "✓" : ""}</span>}
+                      </div>
+                      <div className="tile-caption">{p.title || p.date || " "}</div>
+                    </button>
+                  );
+                })}
               </div>
             );
           })}

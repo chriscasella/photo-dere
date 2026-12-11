@@ -1,6 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, isActive, type AppStateInfo, type Job, type PhotoSummary, type SortOrder } from "../api";
+import {
+  api,
+  hasFilters,
+  isActive,
+  NO_FILTERS,
+  type AppStateInfo,
+  type BulkEdit,
+  type Facets,
+  type Filters,
+  type Job,
+  type LastChange,
+  type Missing,
+  type PhotoDetail,
+  type PhotoSummary,
+  type SortOrder,
+} from "../api";
 import { pickFiles, pickFolder } from "../native";
+import BulkEditDialog from "./BulkEditDialog";
 import JobPanel from "./JobPanel";
 import PhotoGrid from "./PhotoGrid";
 import Viewer from "./Viewer";
@@ -15,18 +31,52 @@ const SIZES = [140, 200, 280, 380];
 export default function Library({ info }: Props) {
   const [photos, setPhotos] = useState<PhotoSummary[] | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [facets, setFacets] = useState<Facets | null>(null);
+  const [lastChange, setLastChange] = useState<LastChange | null>(null);
   const [sort, setSort] = useState<SortOrder>(() => (localStorage.getItem("sort") as SortOrder) || "imported");
   const [sizeIndex, setSizeIndex] = useState(() => Number(localStorage.getItem("tileSize") ?? 1));
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [search, setSearch] = useState("");
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const anchor = useRef<number | null>(null);
 
   const reloadPhotos = useCallback(() => {
-    api.photos(sort).then((r) => setPhotos(r.photos), (e: Error) => setError(e.message));
-  }, [sort]);
+    api.photos(sort, filters).then((r) => setPhotos(r.photos), (e: Error) => setError(e.message));
+  }, [sort, filters]);
+
+  const refreshMeta = useCallback(() => {
+    api.facets().then(setFacets, () => {});
+    api.lastChange().then((r) => setLastChange(r.last), () => {});
+  }, []);
 
   useEffect(reloadPhotos, [reloadPhotos]);
+  useEffect(refreshMeta, [refreshMeta]);
   useEffect(() => localStorage.setItem("sort", sort), [sort]);
   useEffect(() => localStorage.setItem("tileSize", String(sizeIndex)), [sizeIndex]);
+
+  // Debounce typing in the search box.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFilters((f) => (f.q === search ? f : { ...f, q: search })), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // A different set of photos on screen: start selection afresh.
+  useEffect(() => {
+    setSelected(new Set());
+    anchor.current = null;
+  }, [filters, sort]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   // Poll background jobs; refresh the grid as imports add photos.
   const lastReload = useRef(0);
@@ -43,6 +93,7 @@ export default function Library({ info }: Props) {
         if ((active && now - lastReload.current > 2500) || (!active && wasActive.current)) {
           lastReload.current = now;
           reloadPhotos();
+          if (!active) refreshMeta();
         }
         wasActive.current = active;
       } catch {
@@ -55,7 +106,15 @@ export default function Library({ info }: Props) {
       stopped = true;
       window.clearInterval(id);
     };
-  }, [reloadPhotos]);
+  }, [reloadPhotos, refreshMeta]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && selectMode && viewerIndex === null && !bulkOpen) exitSelect();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode, viewerIndex, bulkOpen]);
 
   async function startImport(paths: string[] | null) {
     if (!paths) return;
@@ -71,40 +130,202 @@ export default function Library({ info }: Props) {
   const addFolder = async () => startImport(await pickFolder().then((f) => (f ? [f] : null)));
   const addFiles = async () => startImport(await pickFiles());
 
+  function exitSelect() {
+    setSelectMode(false);
+    setSelected(new Set());
+    anchor.current = null;
+  }
+
+  function onTileClick(index: number, e: React.MouseEvent) {
+    if (!photos) return;
+    if (!selectMode) {
+      setViewerIndex(index);
+      return;
+    }
+    const next = new Set(selected);
+    if (e.shiftKey && anchor.current !== null) {
+      const [a, b] = [Math.min(anchor.current, index), Math.max(anchor.current, index)];
+      for (let i = a; i <= b; i++) next.add(photos[i].id);
+    } else {
+      const id = photos[index].id;
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      anchor.current = index;
+    }
+    setSelected(next);
+  }
+
+  async function undo() {
+    try {
+      const r = await api.undo();
+      setLastChange(r.last);
+      setToast(`Undone: ${r.undone}`);
+      reloadPhotos();
+      refreshMeta();
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function applyBulk(edit: Omit<BulkEdit, "ids">) {
+    const ids = [...selected];
+    const { changed } = await api.bulkEdit({ ids, ...edit });
+    setBulkOpen(false);
+    exitSelect();
+    setToast(changed ? `Updated ${changed.toLocaleString()} ${changed === 1 ? "photo" : "photos"}.` : "Nothing needed changing.");
+    reloadPhotos();
+    refreshMeta();
+  }
+
+  const onSaved = useCallback(
+    (d: PhotoDetail) => {
+      setPhotos((ps) => ps && ps.map((p) => (p.id === d.id ? { ...p, title: d.title, date: d.date_text } : p)));
+      refreshMeta();
+    },
+    [refreshMeta],
+  );
+
+  const closeViewer = useCallback(() => {
+    setViewerIndex(null);
+    reloadPhotos(); // edits may change what matches the current filters
+  }, [reloadPhotos]);
+
+  const clearFilters = () => {
+    setSearch("");
+    setFilters(NO_FILTERS);
+  };
+
   const count = photos?.length ?? 0;
+  const total = facets?.total ?? info.archive?.photo_count ?? 0;
+  const filtering = hasFilters(filters);
 
   return (
     <div className="library">
       <header className="toolbar">
         <div className="toolbar-title">
           <h1>Family Photo Archive</h1>
-          <span className="muted">{count.toLocaleString()} {count === 1 ? "photo" : "photos"}</span>
         </div>
         <div className="toolbar-controls">
-          <label className="inline-field">
-            Order
-            <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
-              <option value="imported">Oldest added first</option>
-              <option value="imported_desc">Newest added first</option>
-              <option value="date">By date taken</option>
-            </select>
-          </label>
-          <label className="inline-field">
-            Size
-            <input
-              type="range"
-              min={0}
-              max={SIZES.length - 1}
-              step={1}
-              value={sizeIndex}
-              onChange={(e) => setSizeIndex(Number(e.target.value))}
-              aria-label="Photo size"
-            />
-          </label>
+          {lastChange && (
+            <button className="btn undo" onClick={undo} title="Undo the most recent change to photo details">
+              ↶ Undo: {lastChange.summary}
+            </button>
+          )}
+          <button className={`btn${selectMode ? " active" : ""}`} onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}>
+            {selectMode ? "Done Selecting" : "Select Photos"}
+          </button>
           <button className="btn" onClick={addFiles}>Add Photos…</button>
           <button className="btn primary" onClick={addFolder}>Add a Folder…</button>
         </div>
       </header>
+
+      <div className="filterbar">
+        <input
+          type="search"
+          className="search"
+          value={search}
+          placeholder="Search titles, stories, people, places…"
+          aria-label="Search photos"
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {facets && facets.people.length > 0 && (
+          <select
+            aria-label="Person"
+            value={filters.person ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, person: e.target.value ? Number(e.target.value) : null }))}
+          >
+            <option value="">Everyone</option>
+            {facets.people.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} ({p.count})</option>
+            ))}
+          </select>
+        )}
+        {facets && facets.decades.length > 0 && (
+          <select
+            aria-label="Decade"
+            value={filters.decade ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, decade: e.target.value ? Number(e.target.value) : null }))}
+          >
+            <option value="">Any decade</option>
+            {facets.decades.map((d) => (
+              <option key={d.decade} value={d.decade}>{d.decade}s ({d.count})</option>
+            ))}
+          </select>
+        )}
+        {facets && facets.tags.length > 0 && (
+          <select
+            aria-label="Tag"
+            value={filters.tag ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, tag: e.target.value ? Number(e.target.value) : null }))}
+          >
+            <option value="">Any tag</option>
+            {facets.tags.map((t) => (
+              <option key={t.id} value={t.id}>{t.name} ({t.count})</option>
+            ))}
+          </select>
+        )}
+        <select
+          aria-label="Show"
+          value={filters.missing}
+          onChange={(e) => setFilters((f) => ({ ...f, missing: e.target.value as Missing }))}
+        >
+          <option value="">All photos</option>
+          <option value="date">Missing a date{facets ? ` (${facets.missing.date})` : ""}</option>
+          <option value="people">No one named yet{facets ? ` (${facets.missing.people})` : ""}</option>
+          <option value="story">No story yet{facets ? ` (${facets.missing.story})` : ""}</option>
+          <option value="flagged">Marked “needs info”{facets ? ` (${facets.missing.flagged})` : ""}</option>
+        </select>
+        {filtering && <button className="btn small" onClick={clearFilters}>Clear Search</button>}
+      </div>
+
+      <div className="countbar">
+        {selectMode ? (
+          <>
+            <strong>{selected.size.toLocaleString()} selected</strong>
+            <span className="muted">Click photos to select them. Hold Shift to select a range.</span>
+            <button className="btn small" onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
+              Select All {count.toLocaleString()}
+            </button>
+            {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
+            <span className="filler" />
+            <button className="btn primary" disabled={selected.size === 0} onClick={() => setBulkOpen(true)}>
+              Edit Selected…
+            </button>
+          </>
+        ) : (
+          <span className="muted">
+            {filtering
+              ? `Showing ${count.toLocaleString()} of ${total.toLocaleString()} photos`
+              : `${count.toLocaleString()} ${count === 1 ? "photo" : "photos"}`}
+          </span>
+        )}
+        {!selectMode && (
+          <>
+            <span className="filler" />
+            <label className="inline-field">
+              Order
+              <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
+                <option value="imported">Oldest added first</option>
+                <option value="imported_desc">Newest added first</option>
+                <option value="date">By date taken</option>
+              </select>
+            </label>
+            <label className="inline-field">
+              Size
+              <input
+                type="range"
+                min={0}
+                max={SIZES.length - 1}
+                step={1}
+                value={sizeIndex}
+                onChange={(e) => setSizeIndex(Number(e.target.value))}
+                aria-label="Photo size"
+              />
+            </label>
+          </>
+        )}
+      </div>
 
       {error && (
         <div className="banner error-banner">
@@ -124,6 +345,14 @@ export default function Library({ info }: Props) {
 
       {photos === null ? (
         <div className="center-fill muted">Loading photos…</div>
+      ) : photos.length === 0 && filtering ? (
+        <div className="center-fill">
+          <div className="empty">
+            <h2>No photos match</h2>
+            <p className="lead">Try different words, or clear the search to see everything.</p>
+            <button className="btn primary large" onClick={clearFilters}>Clear Search</button>
+          </div>
+        </div>
       ) : photos.length === 0 ? (
         <div className="center-fill">
           <div className="empty">
@@ -141,15 +370,40 @@ export default function Library({ info }: Props) {
           </div>
         </div>
       ) : (
-        <PhotoGrid photos={photos} tileSize={SIZES[sizeIndex] ?? SIZES[1]} onOpen={setViewerIndex} />
+        <PhotoGrid
+          photos={photos}
+          tileSize={SIZES[sizeIndex] ?? SIZES[1]}
+          selectMode={selectMode}
+          selected={selected}
+          onTileClick={onTileClick}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast}</span>
+          {lastChange && !toast.startsWith("Undone") && (
+            <button className="btn small" onClick={() => { setToast(null); void undo(); }}>Undo</button>
+          )}
+          <button className="btn small" onClick={() => setToast(null)}>OK</button>
+        </div>
+      )}
+
+      {bulkOpen && (
+        <BulkEditDialog count={selected.size} facets={facets} onApply={applyBulk} onClose={() => setBulkOpen(false)} />
       )}
 
       {viewerIndex !== null && photos && photos[viewerIndex] && (
         <Viewer
           photos={photos}
           index={viewerIndex}
+          facets={facets}
+          reloadKey={reloadKey}
+          lastChange={lastChange}
           onIndexChange={setViewerIndex}
-          onClose={() => setViewerIndex(null)}
+          onClose={closeViewer}
+          onSaved={onSaved}
+          onUndo={undo}
         />
       )}
     </div>

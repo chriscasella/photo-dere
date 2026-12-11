@@ -40,6 +40,11 @@ CASES = [
     ("before 1950", "Before 1950", date(1940, 1, 1), date(1949, 12, 31), "range"),
     ("after 1950", "After 1950", date(1951, 1, 1), date(1960, 12, 31), "range"),
     ("circa 1940s", "Circa 1940s", date(1938, 1, 1), date(1951, 12, 31), "decade"),
+    ("summer 54", "Summer 1954", date(1954, 6, 1), date(1954, 8, 31), "season"),
+    ("june 54", "June 1954", date(1954, 6, 1), date(1954, 6, 30), "month"),
+    ("june 3 54", "June 3, 1954", date(1954, 6, 3), date(1954, 6, 3), "day"),
+    ("circa 38", "Circa 1938", date(1936, 1, 1), date(1940, 12, 31), "year"),
+    ("50-55", "1950–1955", date(1950, 1, 1), date(1955, 12, 31), "range"),
 ]
 
 

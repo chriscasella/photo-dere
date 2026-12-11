@@ -88,9 +88,11 @@ def _month_end(year: int, month: int) -> date:
 
 
 def _year(token: str) -> int:
-    token = token.strip()
-    if token.startswith("'"):
-        return 1900 + int(token[1:])
+    """'54, 54 and 1954 all mean 1954. Two-digit years are read as 19xx; the
+    live "Understood as…" preview makes a wrong guess easy to spot."""
+    token = token.strip().lstrip("'")
+    if len(token) == 2:
+        return 1900 + int(token)
     return int(token)
 
 
@@ -107,7 +109,7 @@ def _year_range(y1: int, y2: int, display: str, precision: str = "range") -> Fuz
     return FuzzyDate(display, date(y1, 1, 1), date(y2, 12, 31), precision)
 
 
-YEAR = r"(\d{4}|'\d{2})"
+YEAR = r"(\d{4}|'?\d{2})"
 MONTH = r"(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
 ORD = r"(?:st|nd|rd|th)?"
 DASH = r"\s*(?:-|–|—|to|through|thru|until)\s*"

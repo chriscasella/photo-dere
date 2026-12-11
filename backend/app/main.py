@@ -356,7 +356,7 @@ def facets():
             f"WHERE {live} AND sort_date_start IS NOT NULL"
         ).fetchall()
         missing = conn.execute(
-            "SELECT "
+            "SELECT COUNT(*), "
             "SUM(sort_date_start IS NULL), SUM(description = ''), SUM(needs_info = 1), "
             "SUM(id NOT IN (SELECT photo_id FROM photo_persons)) "
             f"FROM photos p WHERE {live}"
@@ -370,11 +370,12 @@ def facets():
         "tags": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in tags],
         "places": [{"name": r["location"], "count": r["n"]} for r in places],
         "decades": [{"decade": d, "count": n} for d, n in sorted(decades.items())],
+        "total": missing[0],
         "missing": {
-            "date": missing[0] or 0,
-            "story": missing[1] or 0,
-            "flagged": missing[2] or 0,
-            "people": missing[3] or 0,
+            "date": missing[1] or 0,
+            "story": missing[2] or 0,
+            "flagged": missing[3] or 0,
+            "people": missing[4] or 0,
         },
     }
 

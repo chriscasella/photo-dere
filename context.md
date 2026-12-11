@@ -38,7 +38,8 @@ A local-first Windows desktop application for archiving, describing, and restori
 
 ### Database & Metadata
 * `SQLite` (WAL mode, single file inside the archive folder). Plain SQL via `sqlite3` + small repository layer; no heavy ORM. Schema migrations via a simple versioned `migrations/` folder.
-* **ExifTool** (Windows executable bundled with the app) driven via `PyExifTool` in `-stay_open` mode for reading/writing EXIF/IPTC/XMP and sidecars.
+* **XMP sidecars** are generated directly by the app (`app/xmp.py`, standard Dublin Core / Photoshop / IPTC fields plus an `fpa:` namespace for fuzzy dates and provenance) — no external tool needed.
+* **ExifTool** (Windows executable bundled with the app) driven via `PyExifTool` in `-stay_open` mode for embedding metadata inside derivative and exported image files.
 
 ### AI & Image Processing (all offline, CPU-capable)
 **Runtime:** `onnxruntime-directml` — runs on CPU everywhere and auto-uses any DirectX 12 GPU (NVIDIA, AMD, or Intel integrated) when present. **No PyTorch/CUDA in the shipped app** (keeps the installer ~1–1.5 GB instead of 5+ GB and avoids driver issues). Models are converted to ONNX at build time.

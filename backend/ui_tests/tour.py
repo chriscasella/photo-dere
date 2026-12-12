@@ -9,6 +9,7 @@ Exits non-zero if any step fails."""
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import stat
@@ -154,7 +155,16 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
 
     # --- Compare & switch back -------------------------------------------------
     page.get_by_role("button", name="Compare with Original").click()
-    expect(page.locator(".compare-side, .compare-slider")).to_be_visible()
+    # The edit turned and cropped the photo, so "before" is drawn with the same
+    # framing and the two pictures line up exactly under the slider.
+    expect(page.locator(".compare-slider")).to_be_visible()
+    before, after = page.locator(".compare-before"), page.locator(".compare-frame img").first
+    expect(before).to_have_attribute("src", re.compile(r"/render\?"))
+    page.wait_for_function("[...document.querySelectorAll('.compare-frame img')].every(i => i.complete && i.naturalWidth)")
+    nat = page.evaluate("[...document.querySelectorAll('.compare-frame img')].map(i => i.naturalWidth / i.naturalHeight)")
+    assert abs(nat[0] - nat[1]) < 0.01, nat  # same proportions
+    bb, ab = before.bounding_box(), after.bounding_box()
+    assert abs(bb["width"] - ab["width"]) < 1 and abs(bb["height"] - ab["height"]) < 1, (bb, ab)
     page.wait_for_timeout(400)
     shot("07-compare")
     page.get_by_role("button", name="Stop Comparing").click()
@@ -278,6 +288,14 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_role("button", name="✓ Backed Up today")).to_be_visible()
     page.wait_for_timeout(800)
     shot("16-restored")
+
+    # --- A single quick import shows up without needing another one --------------
+    single = data.parent / "one more.jpg"
+    Image.new("RGB", (300, 200), (120, 110, 100)).save(single, quality=90)
+    answers.append(str(single))
+    page.get_by_role("button", name="Add Photos…").click()
+    expect(page.get_by_text("26 photos", exact=True)).to_be_visible(timeout=15_000)
+    expect(page.locator('.tile[title="one more.jpg"]')).to_be_visible()
 
 
 def remove_tree(path: Path) -> None:

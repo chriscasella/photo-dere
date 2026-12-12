@@ -94,6 +94,7 @@ export default function Library({ info }: Props) {
   // Poll background jobs; refresh the grid as imports add photos.
   const lastReload = useRef(0);
   const wasActive = useRef(false);
+  const seenFinished = useRef<Set<number> | null>(null);
   useEffect(() => {
     let stopped = false;
     const tick = async () => {
@@ -103,7 +104,12 @@ export default function Library({ info }: Props) {
         setJobs(jobs);
         const active = jobs.some(isActive);
         const now = Date.now();
-        if ((active && now - lastReload.current > 2500) || (!active && wasActive.current)) {
+        // A small import can start and finish between two polls, so also
+        // refresh whenever a job finishes that we haven't seen finish yet.
+        const finished = new Set(jobs.filter((j) => !isActive(j)).map((j) => j.id));
+        const newlyFinished = seenFinished.current !== null && [...finished].some((id) => !seenFinished.current!.has(id));
+        seenFinished.current = finished;
+        if ((active && now - lastReload.current > 2500) || (!active && wasActive.current) || newlyFinished) {
           lastReload.current = now;
           reloadPhotos();
           if (!active) {

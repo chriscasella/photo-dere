@@ -297,7 +297,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
 .compare-slider { max-width: calc(100% - 160px); max-height: 100%; display: flex; }
 .compare-frame { position: relative; display: inline-block; max-height: 100%; }
 .compare-frame img { display: block; max-width: 100%; max-height: calc(100vh - 230px); object-fit: contain; }
-.compare-frame .compare-before { position: absolute; inset: 0; width: 100%; height: 100%; }
+.compare-frame .compare-before { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
 .compare-line { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: #fff; box-shadow: 0 0 6px rgba(0, 0, 0, 0.6); pointer-events: none; }
 .compare-line span {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 44px; height: 44px; border-radius: 50%;

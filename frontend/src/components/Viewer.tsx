@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   NO_EDITS,
+  renderUrl,
+  sameEdits,
   aiApi,
   type AiStatus,
   versionApi,
@@ -36,6 +38,27 @@ const isTyping = (target: EventTarget | null) =>
   (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
 const ratio = (v: Version | undefined) => (v?.width && v?.height ? v.width / v.height : 0);
+
+/** What to compare a version with. The slider only makes sense when both
+ *  pictures line up exactly, so for an edit that turned, straightened or
+ *  cropped the photo, "before" is drawn with that same framing (and only the
+ *  colour and brightness changes differ). An edit that only changed the
+ *  framing is shown side by side with the untouched photo instead. */
+function compareSources(photoId: number, current: Version | undefined, before: Version | undefined) {
+  const plain = { beforeSrc: versionPreviewUrl(photoId, before?.id ?? 0), slider: false };
+  if (!current) return plain;
+  const p = current.kind === "edit" ? current.params : null;
+  if (p) {
+    const framingOnly = { ...p, exposure: 0, brightness: 0, contrast: 0, auto_levels: false };
+    const reframed = p.rotate !== 0 || p.straighten !== 0 || p.crop !== null;
+    if (reframed) {
+      return sameEdits(framingOnly, p)
+        ? plain
+        : { beforeSrc: renderUrl(photoId, current.base ?? 0, framingOnly, true, 2048), slider: true };
+    }
+  }
+  return { ...plain, slider: Math.abs(ratio(current) - ratio(before)) < 0.005 };
+}
 
 export default function Viewer(props: Props) {
   const { photos, index, onIndexChange, onClose, onVersionsChanged } = props;
@@ -79,6 +102,7 @@ export default function Viewer(props: Props) {
   // Each version is compared with what it was made from (usually the original scan).
   const before = versions.find((v) => v.id === (current?.base ?? 0)) ?? versions.find((v) => v.id === 0);
   const beforeLabel = before && before.id !== 0 ? `Before (${before.label})` : "Original scan";
+  const comparison = compareSources(photo.id, current, before);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -222,9 +246,9 @@ export default function Viewer(props: Props) {
             <button className="nav prev" disabled={!hasPrev} onClick={() => onIndexChange(index - 1)} aria-label="Previous photo">‹</button>
             {comparing && current && viewing !== 0 ? (
               <CompareView
-                beforeSrc={versionPreviewUrl(photo.id, before?.id ?? 0)}
+                beforeSrc={comparison.beforeSrc}
                 afterSrc={versionPreviewUrl(photo.id, current.id)}
-                sameShape={Math.abs(ratio(current) - ratio(before)) < 0.02}
+                sameShape={comparison.slider}
                 beforeLabel={beforeLabel}
               />
             ) : (

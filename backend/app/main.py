@@ -20,7 +20,7 @@ from . import __version__, editing, imaging, importer, jobs, metadata, versions,
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
-from . import config, places, trash
+from . import config, facematch, places, trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -40,6 +40,7 @@ _IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
 async def lifespan(app: FastAPI):
     state.load_from_config()
     state.runner.start()
+    _look_for_faces()
     try:
         yield
     finally:
@@ -47,6 +48,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Family Photo Archive", version=__version__, lifespan=lifespan)
+
+
+def _look_for_faces(*_: object) -> None:
+    """Start looking for faces in photos that haven't been looked at, if the Faces pack is installed."""
+    try:
+        if facematch.ensure_scan(state.archive):
+            state.runner.wake()
+    except Exception:  # noqa: BLE001  (never stop the app over this)
+        log.exception("Couldn't start looking for faces")
+
+
+ai_packs.on_installed.append(lambda key: key == ai_packs.FACES.key and _look_for_faces())
 
 
 @app.middleware("http")
@@ -119,6 +132,7 @@ def choose_archive(req: ArchiveRequest):
     except OSError as e:
         raise HTTPException(400, f"That folder couldn't be used ({e.strerror or e}). Please choose a different location.")
     state.set_archive(archive)
+    _look_for_faces()
     return get_state()
 
 
@@ -472,7 +486,11 @@ def facets():
     with require_archive().db() as conn:
         live = "p.trashed_at IS NULL AND p.is_back_scan = 0"
         people = conn.execute(
-            "SELECT pe.id, pe.name, COUNT(p.id) AS n, MIN(p.id) AS cover FROM persons pe "
+            "SELECT pe.id, pe.name, COUNT(p.id) AS n, MIN(p.id) AS cover, "
+            "(SELECT f.id FROM face_tags f JOIN photos fp ON fp.id = f.photo_id AND fp.trashed_at IS NULL "
+            " WHERE f.person_id = pe.id AND f.confirmed = 1 "
+            " ORDER BY f.id IN (SELECT cover_face_id FROM persons WHERE id = f.person_id) DESC, f.score DESC LIMIT 1) AS face "
+            "FROM persons pe "
             f"JOIN photo_persons pp ON pp.person_id = pe.id JOIN photos p ON p.id = pp.photo_id AND {live} "
             "GROUP BY pe.id ORDER BY pe.name COLLATE NOCASE"
         ).fetchall()
@@ -515,7 +533,8 @@ def facets():
         return {"id": pid, "v": tags_of[pid]} if pid in tags_of else None
 
     return {
-        "people": [{"id": r["id"], "name": r["name"], "count": r["n"], "cover": cover(r["cover"])} for r in people],
+        "people": [{"id": r["id"], "name": r["name"], "count": r["n"], "cover": cover(r["cover"]), "face": r["face"]}
+                   for r in people],
         "tags": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in tags],
         "places": [{"name": r["location"], "count": r["n"]} for r in places],
         "decades": [{"decade": d, "count": n, "cover": cover(decade_cover.get(d))} for d, n in sorted(decades.items())],
@@ -551,6 +570,97 @@ def photo_thumb(photo_id: int):
 @app.get("/api/photos/{photo_id}/preview")
 def photo_preview(photo_id: int):
     return _display_file(photo_id, "preview")
+
+
+# --- Faces ------------------------------------------------------------------------
+
+
+@app.get("/api/faces")
+def faces_overview():
+    return facematch.overview(require_archive())
+
+
+@app.post("/api/faces/scan")
+def faces_scan():
+    """Look for faces in photos not looked at yet (say, after stopping it)."""
+    job_id = facematch.ensure_scan(require_archive())
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+@app.get("/api/faces/groups")
+def faces_groups():
+    return {"groups": facematch.groups(require_archive())}
+
+
+@app.get("/api/people/{person_id}/suggestions")
+def person_suggestions(person_id: int):
+    try:
+        return facematch.suggestions(require_archive(), person_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/photos/{photo_id}/faces")
+def photo_faces(photo_id: int):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    return {"faces": facematch.photo_faces(archive, photo_id)}
+
+
+@app.get("/api/faces/{face_id}/image")
+def face_image(face_id: int):
+    path = facematch.crop_file(require_archive(), face_id)
+    if path is None:
+        raise HTTPException(404, "That face isn't in the archive.")
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
+
+
+class NameFaces(BaseModel):
+    face_ids: list[int]
+    name: str
+    rejected_ids: list[int] = []
+
+
+@app.post("/api/faces/name")
+def name_faces(req: NameFaces):
+    archive = require_archive()
+    if not req.face_ids and not req.rejected_ids:
+        raise HTTPException(400, "No faces were chosen.")
+    try:
+        changed = facematch.name_faces(archive, req.face_ids, req.name, req.rejected_ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    xmp.write_sidecars(archive, changed)
+    return {"changed": len(changed), "photo_ids": changed}
+
+
+class RejectFace(BaseModel):
+    person_id: int
+
+
+@app.post("/api/faces/{face_id}/reject")
+def reject_face(face_id: int, req: RejectFace):
+    facematch.reject(require_archive(), face_id, req.person_id)
+    return {"ok": True}
+
+
+@app.post("/api/faces/{face_id}/unname")
+def unname_face(face_id: int):
+    archive = require_archive()
+    changed = facematch.unname_face(archive, face_id)
+    xmp.write_sidecars(archive, changed)
+    return {"changed": len(changed), "photo_ids": changed}
+
+
+class IgnoreFace(BaseModel):
+    ignored: bool = True
+
+
+@app.post("/api/faces/{face_id}/ignore")
+def ignore_face(face_id: int, req: IgnoreFace):
+    facematch.ignore_face(require_archive(), face_id, req.ignored)
+    return {"ok": True}
 
 
 # --- Versions & editing ------------------------------------------------------

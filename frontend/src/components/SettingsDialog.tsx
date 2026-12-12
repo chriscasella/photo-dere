@@ -17,6 +17,7 @@ interface Props {
 }
 
 const ENGINE_ONLY = "engine";
+const FACES = "faces";
 
 /** Settings: currently everything about the optional AI photo tools. */
 export default function SettingsDialog({ onClose, onChanged }: Props) {
@@ -94,7 +95,42 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
     );
   }
 
-  const anyInstalled = s.packs.some((p) => p.installed);
+  const anyInstalled = s.packs.some((p) => p.installed && p.needs_engine);
+  const facesPack = s.packs.find((p) => p.key === FACES);
+  const packCard = (pack: PackInfo) => (
+    <PackCard
+      key={pack.key}
+      pack={pack}
+      s={s}
+      choice={variantChoice[pack.key] ?? pack.installed ?? pack.recommended}
+      onChoose={(v) => setVariantChoice((c) => ({ ...c, [pack.key]: v }))}
+      onDownload={(v) => setConfirming({ pack: pack.key, variant: v })}
+      onFolder={(v) => installFromFolder(pack.key, v)}
+      onRemove={() => {
+        const keep = pack.key === FACES ? "Names you've already confirmed stay on your photos." : "Versions you already made stay in your archive.";
+        if (window.confirm(`Remove the ${pack.title} pack? This frees ${gigabytes(pack.variants.find((v) => v.key === pack.installed)?.disk_bytes ?? 0)}. ${keep}`)) {
+          void act(() => aiSettingsApi.remove(pack.key));
+        }
+      }}
+    />
+  );
+  const done = s.task.done_bytes ?? 0;
+  const total = Math.max(1, s.task.total_bytes ?? 1);
+  const installProgress = (
+    <div className="install-progress" role="status">
+      <strong>
+        {s.task.source === "folder" ? "Copying" : "Downloading"} {s.task.title}… {gigabytes(done)} of {gigabytes(total)}
+      </strong>
+      <div className="progress" role="progressbar" aria-label="Install progress"
+           aria-valuenow={Math.round((done / total) * 100)} aria-valuemin={0} aria-valuemax={100}>
+        <div className="progress-fill" style={{ width: `${(done / total) * 100}%` }} />
+      </div>
+      <span className="muted">
+        {s.task.file} · You can keep using the app. If the download stops, it picks up where it left off.
+      </span>
+      <div><button className="btn small" onClick={() => aiSettingsApi.cancelInstall().then(load)}>Stop</button></div>
+    </div>
+  );
   const confirmPack = confirming && confirming.pack !== ENGINE_ONLY ? s.packs.find((p) => p.key === confirming.pack) : null;
   const confirmBytes = confirming
     ? confirming.pack === ENGINE_ONLY
@@ -130,42 +166,11 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
             </dd>
           </dl>
 
-          {s.packs.map((pack) => (
-            <PackCard
-              key={pack.key}
-              pack={pack}
-              s={s}
-              choice={variantChoice[pack.key] ?? pack.installed ?? pack.recommended}
-              onChoose={(v) => setVariantChoice((c) => ({ ...c, [pack.key]: v }))}
-              onDownload={(v) => setConfirming({ pack: pack.key, variant: v })}
-              onFolder={(v) => installFromFolder(pack.key, v)}
-              onRemove={() => {
-                if (window.confirm(`Remove the ${pack.title} pack? This frees ${gigabytes(pack.variants.find((v) => v.key === pack.installed)?.disk_bytes ?? 0)}. Versions you already made stay in your archive.`)) {
-                  void act(() => aiSettingsApi.remove(pack.key));
-                }
-              }}
-            />
-          ))}
+          {s.packs.filter((p) => p.needs_engine).map(packCard)}
 
-          {s.task.running && (
-            <div className="install-progress" role="status">
-              <strong>
-                {s.task.source === "folder" ? "Copying" : "Downloading"} {s.task.title}… {gigabytes(s.task.done_bytes ?? 0)} of{" "}
-                {gigabytes(s.task.total_bytes ?? 0)}
-              </strong>
-              <div className="progress" role="progressbar" aria-label="Install progress"
-                   aria-valuenow={Math.round(((s.task.done_bytes ?? 0) / Math.max(1, s.task.total_bytes ?? 1)) * 100)}
-                   aria-valuemin={0} aria-valuemax={100}>
-                <div className="progress-fill" style={{ width: `${((s.task.done_bytes ?? 0) / Math.max(1, s.task.total_bytes ?? 1)) * 100}%` }} />
-              </div>
-              <span className="muted">
-                {s.task.file} · You can keep using the app. If the download stops, it picks up where it left off.
-              </span>
-              <div><button className="btn small" onClick={() => aiSettingsApi.cancelInstall().then(load)}>Stop</button></div>
-            </div>
-          )}
-          {!s.task.running && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
-          {!s.task.running && s.task.finished && anyInstalled && (
+          {s.task.running && s.task.pack !== FACES && installProgress}
+          {!s.task.running && s.task.pack !== FACES && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
+          {!s.task.running && s.task.finished && s.task.pack !== FACES && anyInstalled && (
             <p className="field-hint ok" role="status">
               Installed. Open a photo and choose ✨ Restore or 🎨 Add Color to try it.
             </p>
@@ -178,6 +183,20 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
             )}
           </p>
         </section>
+
+        {facesPack && (
+          <section className="settings-section">
+            <h3>Faces</h3>
+            {packCard(facesPack)}
+            {s.task.running && s.task.pack === FACES && installProgress}
+            {!s.task.running && s.task.pack === FACES && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
+            {!s.task.running && s.task.pack === FACES && s.task.finished && facesPack.installed && (
+              <p className="field-hint ok" role="status">
+                Installed. The app is now looking for faces in your photos. Open People to name them.
+              </p>
+            )}
+          </section>
+        )}
 
         {s.models.length > 0 && (
           <section className="settings-section">
@@ -330,6 +349,9 @@ function PackCard({ pack, s, choice, onChoose, onDownload, onFolder, onRemove }:
         </div>
       ) : (
         <>
+          {pack.variants.length === 1 ? (
+            <p className="muted">Download: {gigabytes(pack.variants[0].disk_bytes)}.</p>
+          ) : (
           <div className="choice-list" role="radiogroup" aria-label={`${pack.title} size`}>
             {pack.variants.map((v) => (
               <label key={v.key} className={`choice${v.key === choice ? " selected" : ""}`}>
@@ -345,6 +367,7 @@ function PackCard({ pack, s, choice, onChoose, onDownload, onFolder, onRemove }:
               </label>
             ))}
           </div>
+          )}
           <div className="actions">
             <button className="btn primary" disabled={busy} onClick={() => onDownload(choice)}>Download…</button>
             <button className="btn" disabled={busy} onClick={() => onFolder(choice)}

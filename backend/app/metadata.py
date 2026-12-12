@@ -76,6 +76,13 @@ def _set_list(conn: sqlite3.Connection, photo_id: int, field: str, names: list[s
             f"INSERT INTO {entity} (name) VALUES (?)", (name,)
         ).lastrowid
         conn.execute(f"INSERT OR IGNORE INTO {link} (photo_id, {col}) VALUES (?, ?)", (photo_id, entity_id))
+    if field == "people":
+        # Someone taken off a photo (or an undo) un-names their face in it too.
+        conn.execute(
+            "UPDATE face_tags SET person_id = NULL, confirmed = 0 WHERE photo_id = ? AND person_id IS NOT NULL "
+            "AND person_id NOT IN (SELECT person_id FROM photo_persons WHERE photo_id = ?)",
+            (photo_id, photo_id),
+        )
     # Drop names no longer used anywhere so they stop cluttering suggestions.
     if field == "tags":
         conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM photo_tags)")

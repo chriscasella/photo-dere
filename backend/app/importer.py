@@ -207,4 +207,10 @@ def run_import(ctx: JobContext) -> dict:
                 stats["failures"].append({"path": str(path), "error": str(e) or "Unknown error"})
 
     ctx.progress(1, "Finished", force=True)
+    if stats["imported"]:
+        from . import facematch
+        try:
+            facematch.ensure_scan(ctx.archive)  # the runner picks it up next
+        except Exception:  # noqa: BLE001
+            log.exception("Couldn't start looking for faces")
     return stats

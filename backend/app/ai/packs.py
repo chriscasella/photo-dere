@@ -87,16 +87,19 @@ class PackVariant:
     key: str
     title: str
     description: str
-    diffusion: PackFile
-    llm: PackFile
+    diffusion: PackFile | None = None   # only the restoration pack's variants have these five
+    llm: PackFile | None = None
     vision: PackFile = _VISION
     vae: PackFile = _VAE
     lora: PackFile = _LIGHTNING
     min_ram_gb: float = 0
+    only: tuple[PackFile, ...] = ()     # other packs list their files here instead
 
     @property
     def files(self) -> list[PackFile]:
-        return [self.diffusion, self.llm, self.vision, self.vae, self.lora]
+        if self.only:
+            return list(self.only)
+        return [f for f in (self.diffusion, self.llm, self.vision, self.vae, self.lora) if f is not None]
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,7 @@ class Pack:
     license: str
     sources: list[str]
     variants: list[PackVariant] = field(default_factory=list)
+    needs_engine: bool = True   # runs through stable-diffusion.cpp (or, if False, ONNX Runtime)
 
 
 RESTORATION = Pack(
@@ -136,7 +140,29 @@ RESTORATION = Pack(
         ),
     ],
 )
-PACKS = {RESTORATION.key: RESTORATION}
+FACES = Pack(
+    key="faces",
+    title="Faces",
+    description=("Finds the faces in your photos and spots the same person in other photos, so you can "
+                 "name someone once and then confirm the other photos they're in. It works fine without "
+                 "a graphics card."),
+    license="InsightFace buffalo_l: non-commercial research use (fine for a family archive)",
+    sources=["huggingface.co/public-data/insightface (InsightFace buffalo_l)"],
+    variants=[PackVariant(
+        "standard", "Standard", "Finds faces and recognizes people.",
+        only=(
+            _hf("public-data/insightface", "models/buffalo_l/det_10g.onnx",
+                "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91", 16923827),
+            _hf("public-data/insightface", "models/buffalo_l/w600k_r50.onnx",
+                "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43", 174383860),
+        ),
+    )],
+    needs_engine=False,
+)
+PACKS = {RESTORATION.key: RESTORATION, FACES.key: FACES}
+
+# Called (with the pack's key) after a pack finishes installing.
+on_installed: list[Callable[[str], None]] = []
 
 
 class PackError(Exception):
@@ -206,7 +232,7 @@ def installed_variant(pack_key: str) -> PackVariant | None:
     if not info or not pack:
         return None
     variant = next((v for v in pack.variants if v.key == info.get("variant")), None)
-    if variant is None or engine_exe() is None:
+    if variant is None or (pack.needs_engine and engine_exe() is None):
         return None
     if all((ai_dir() / f.dest).is_file() for f in variant.files):
         return variant
@@ -239,9 +265,8 @@ def _engine_files() -> list[PackFile]:
 
 
 def _plan(pack: Pack, variant: PackVariant) -> list[PackFile]:
-    engine = gpu_mod.engine_variant(gpu_mod.detect())
     files = list(variant.files)
-    if engine not in installed().get("engines", {}):
+    if pack.needs_engine and gpu_mod.engine_variant(gpu_mod.detect()) not in installed().get("engines", {}):
         files = _engine_files() + files
     return [f for f in files if not (ai_dir() / f.dest).is_file() or f.unzip_to]
 
@@ -259,6 +284,7 @@ def status() -> dict[str, Any]:
             "description": pack.description,
             "license": pack.license,
             "sources": pack.sources,
+            "needs_engine": pack.needs_engine,
             "installed": inst.key if inst else None,
             "recommended": rec.key,
             "variants": [{
@@ -480,6 +506,11 @@ class PackTask:
                 }
             _save_manifest(data)
             self._set(running=False, finished=True, file="")
+            for hook in on_installed:
+                try:
+                    hook(pack.key if pack else ENGINE_ONLY)
+                except Exception:  # noqa: BLE001
+                    log.exception("After installing %s", pack.key if pack else ENGINE_ONLY)
         except _Cancelled:
             self._set(running=False, cancelled=True, file="")
         except PackError as e:
@@ -503,7 +534,8 @@ def remove(pack_key: str) -> None:
     for name in info.get("files", []):
         if name not in still_used:
             (ai_dir() / "models" / name).unlink(missing_ok=True)
-    if not data.get("packs") and not config.load().get("ai_custom_models"):
+    engine_used = any(PACKS[k].needs_engine for k in data.get("packs", {}) if k in PACKS)
+    if not engine_used and not config.load().get("ai_custom_models"):
         shutil.rmtree(ai_dir() / "engine", ignore_errors=True)
         data["engines"] = {}  # still needed if someone uses their own model
     _save_manifest(data)

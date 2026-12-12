@@ -770,6 +770,71 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .notif-dismiss { width: 34px; height: 34px; border: none; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
 .notif-dismiss:hover { background: var(--surface-2); color: var(--text); }
 
+/* Faces */
+.people-page { flex: 1; overflow-y: auto; padding-bottom: 3rem; }
+.people-page .cover-grid { overflow: visible; flex: none; padding-bottom: 1rem; }
+.people-head { padding: 0.6rem 1.5rem 0.8rem; }
+.people-head h2 { font-size: 1.2rem; margin: 0 0 0.2rem; }
+.people-head p { margin: 0; }
+.people-more { padding: 0 1.5rem 1rem; }
+.person-card { position: relative; display: grid; }
+.review-badge {
+  all: unset; box-sizing: border-box; position: absolute; top: 6px; right: 6px; cursor: pointer;
+  padding: 0.25rem 0.65rem; border-radius: 999px; background: var(--accent); color: var(--accent-text);
+  font-size: 0.82rem; font-weight: 650; box-shadow: var(--shadow-md);
+}
+.review-badge:hover { background: var(--accent-hover); }
+.review-badge:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.faces-banner {
+  display: flex; align-items: center; gap: 0.9rem; margin: 0 1.5rem 1rem; padding: 0.85rem 1rem;
+  border-radius: var(--radius); background: var(--accent-soft); color: var(--accent-ink);
+}
+.faces-banner > svg { flex: none; }
+.faces-banner > div:first-of-type { flex: 1; }
+.faces-banner p { margin: 0.15rem 0 0; color: var(--text-2); font-size: 0.93rem; }
+.faces-banner .progress { flex: 0 0 26%; background: var(--surface); }
+
+.face-review { max-width: 760px; display: flex; flex-direction: column; }
+.face-review .field { margin: 0.4rem 0 0.9rem; }
+.face-scroll { overflow-y: auto; max-height: 52vh; margin: 0.4rem -0.3rem 0; padding: 0.3rem; }
+.face-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 0.7rem; }
+.face-pick {
+  all: unset; position: relative; aspect-ratio: 1; border-radius: 50%; cursor: pointer; background: var(--tile-bg);
+  box-shadow: 0 0 0 3px transparent; transition: box-shadow 0.12s ease, opacity 0.12s ease;
+}
+.face-pick img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; opacity: 0.45; filter: grayscale(0.6); transition: opacity 0.12s ease, filter 0.12s ease; }
+.face-pick.on { box-shadow: 0 0 0 3px var(--accent); }
+.face-pick.on img { opacity: 1; filter: none; }
+.face-pick:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.face-tick {
+  position: absolute; right: 2px; bottom: 2px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  border: 2px solid var(--surface); background: var(--surface-3); color: var(--accent-text);
+}
+.face-pick.on .face-tick { background: var(--accent); }
+.face-subhead { font-size: 1rem; margin: 1.3rem 0 0.1rem; }
+.muted.small { font-size: 0.88rem; margin: 0 0 0.6rem; }
+
+.faces-strip { margin-bottom: 0.7rem; }
+.face-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.6rem 0.9rem; }
+.face-item { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
+.face-chip { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex: none; background: #262a31; }
+.face-item:not(.named) .face-chip { box-shadow: 0 0 0 2px #4d7cf0; }
+.face-name, .face-guess { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.95rem; }
+.face-guess-actions { display: inline-flex; gap: 2px; }
+.face-x, .face-yes {
+  width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer; display: grid; place-items: center;
+  background: #262a31; color: var(--stage-text);
+}
+.face-x:hover { background: #3a2a2a; color: #ff9b8f; }
+.face-yes { background: #24402d; color: #9fd9ae; }
+.face-yes:hover { background: #2e5539; }
+.face-x:focus-visible, .face-yes:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.face-name .face-x { width: 26px; height: 26px; background: transparent; color: var(--stage-muted); }
+.face-name .face-x:hover { background: #3a2a2a; color: #ff9b8f; }
+.details .face-who, .details .face-form .btn.link { color: #8fb0ff; font-size: 0.9rem; }
+.face-form { display: grid; gap: 0.2rem; }
+.details .face-form input { width: 160px; margin-left: 0; min-height: 36px; background: #1f2328; border-color: #3a4049; }
+
 /* Narrow windows: the sidebar becomes a top strip, panels stack. */
 @media (max-width: 900px) {
   .app { flex-direction: column; }

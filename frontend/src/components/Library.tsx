@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CalendarDays, Download, FolderPlus, MapPin, Search, Tag, Trash2, Undo2, UserPlus, Users, X,
+  CalendarDays, Download, FolderPlus, MapPin, Search, Tag, Trash2, Undo2, UserPlus, X,
 } from "lucide-react";
 import {
   api,
@@ -27,6 +27,7 @@ import BackupDialog from "./BackupDialog";
 import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
 import MapView from "./MapView";
+import PeopleView from "./PeopleView";
 import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
 import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
@@ -569,24 +570,20 @@ export default function Library({ info }: Props) {
   function body() {
     switch (view) {
       case "people":
-        return facets && facets.people.length === 0 ? (
-          <div className="center-fill">
-            <div className="empty">
-              <div className="empty-icon"><Users size={30} aria-hidden="true" /></div>
-              <h2>No one named yet</h2>
-              <p className="lead">Open a photo and add the people in it. Everyone you name gets a page here.</p>
-            </div>
-          </div>
-        ) : (
-          <div className="cover-grid" role="list">
-            {facets?.people.map((p) => (
-              <button key={p.id} role="listitem" className="cover-card round" onClick={() => goTo("photos", { person: p.id, decade: null, tag: null })}>
-                <div className="cover-img">{p.cover ? <img src={thumbUrl(p.cover)} alt="" loading="lazy" /> : <Users size={36} aria-hidden="true" />}</div>
-                <strong>{p.name}</strong>
-                <span>{plural(p.count)}</span>
-              </button>
-            ))}
-          </div>
+        return (
+          <PeopleView
+            facets={facets}
+            onOpenPerson={(id) => goTo("photos", { person: id, decade: null, tag: null })}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onNamed={(summary) => {
+              refreshMeta();
+              if (summary) {
+                setToast(summary);
+                setToastDeleted(null);
+                setToastOpen(null);
+              }
+            }}
+          />
         );
       case "years":
         return facets && facets.decades.length === 0 ? (

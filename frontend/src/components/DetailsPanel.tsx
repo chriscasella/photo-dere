@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CalendarDays, Check } from "lucide-react";
 import { api, type Facets, type PhotoDetail, type PhotoUpdate } from "../api";
 import DateField from "./DateField";
+import FacesStrip from "./FacesStrip";
 import PlaceField from "./PlaceField";
 import TagInput from "./TagInput";
 
@@ -183,6 +184,20 @@ export default function DetailsPanel({ photoId, position, facets, reloadKey, onS
 
       <section>
         <h3>People</h3>
+        <FacesStrip
+          photoId={form.id}
+          people={form.people}
+          names={facets?.people.map((p) => p.name) ?? []}
+          onPeopleChanged={() => {
+            const id = form.id;
+            api.photo(id).then((detail) => {
+              onSavedRef.current(detail);
+              if (savedRef.current?.id !== id) return;
+              setSaved((s) => (s ? { ...s, people: detail.people } : s));
+              setForm((f) => (f && f.id === id ? { ...f, people: detail.people } : f));
+            }, () => undefined);
+          }}
+        />
         <TagInput
           label="People in this photo"
           values={form.people}

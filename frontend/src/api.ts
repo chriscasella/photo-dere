@@ -107,7 +107,7 @@ export interface Cover {
 }
 
 export interface Facets {
-  people: { id: number; name: string; count: number; cover: Cover | null }[];
+  people: { id: number; name: string; count: number; cover: Cover | null; face: number | null }[];
   tags: { id: number; name: string; count: number }[];
   places: { name: string; count: number }[];
   decades: { decade: number; count: number; cover: Cover | null }[];
@@ -342,6 +342,7 @@ export interface PackInfo {
   description: string;
   license: string;
   sources: string[];
+  needs_engine: boolean;
   installed: string | null;
   recommended: string;
   variants: PackVariantInfo[];
@@ -535,3 +536,61 @@ export function daysAgo(days: number | null): string {
 }
 
 export const BACKUP_REMINDER_DAYS = 30;
+
+// --- Faces ------------------------------------------------------------------
+
+export interface FacesOverview {
+  installed: boolean;
+  photos: number;
+  scanned: number;
+  faces: number;
+  scanning: boolean;
+  job_id: number | null;
+  unnamed: number;
+  review: Record<string, number>; // person id -> faces suggested for them
+}
+
+export interface FaceRef {
+  id: number;
+  photo_id: number;
+  score?: number;
+}
+
+export interface FaceGroup {
+  cover: number;
+  count: number;
+  faces: FaceRef[];
+}
+
+export interface PersonSuggestions {
+  person: { id: number; name: string };
+  examples: number;
+  source: "faces" | "tagged"; // tagged: guessed from photos they were named in by hand
+  likely: FaceRef[];
+  maybe: FaceRef[];
+}
+
+export interface PhotoFace {
+  id: number;
+  box: [number, number, number, number];
+  ignored: boolean;
+  person: { id: number; name: string } | null;
+  suggestion: { id: number; name: string; score: number; likely: boolean } | null;
+}
+
+export const faceUrl = (faceId: number) => `/api/faces/${faceId}/image`;
+
+export const facesApi = {
+  overview: () => request<FacesOverview>("GET", "/api/faces"),
+  scan: () => request<{ job_id: number | null }>("POST", "/api/faces/scan"),
+  groups: () => request<{ groups: FaceGroup[] }>("GET", "/api/faces/groups"),
+  suggestions: (personId: number) => request<PersonSuggestions>("GET", `/api/people/${personId}/suggestions`),
+  ofPhoto: (photoId: number) => request<{ faces: PhotoFace[] }>("GET", `/api/photos/${photoId}/faces`),
+  name: (faceIds: number[], name: string, rejectedIds: number[] = []) =>
+    request<{ changed: number; photo_ids: number[] }>("POST", "/api/faces/name",
+      { face_ids: faceIds, name, rejected_ids: rejectedIds }),
+  reject: (faceId: number, personId: number) =>
+    request<{ ok: boolean }>("POST", `/api/faces/${faceId}/reject`, { person_id: personId }),
+  unname: (faceId: number) => request<{ changed: number; photo_ids: number[] }>("POST", `/api/faces/${faceId}/unname`),
+  ignore: (faceId: number, ignored = true) => request<{ ok: boolean }>("POST", `/api/faces/${faceId}/ignore`, { ignored }),
+};

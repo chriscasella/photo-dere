@@ -364,6 +364,17 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
 
     # --- People and Years -----------------------------------------------------------
     sidebar.get_by_role("button", name=re.compile("^People")).click()
+    # Without the Faces pack, People offers to set it up (it's a separate, small download).
+    expect(page.locator(".faces-banner")).to_contain_text("Find people automatically")
+    shot("17a-people")
+    page.locator(".faces-banner").get_by_role("button", name="Set up…").click()
+    settings = page.get_by_role("dialog", name="Settings")
+    expect(settings.get_by_role("heading", name="Faces")).to_be_visible()
+    expect(settings.locator(".pack-card", has_text="spots the same person")).to_contain_text("Download: 191 MB")
+    settings.get_by_role("heading", name="Faces").scroll_into_view_if_needed()
+    shot("17b-faces-settings")
+    settings.get_by_role("button", name="Done").click()
+    expect(settings).to_be_hidden()
     page.get_by_role("listitem").filter(has_text="Grandpa Joe").click()
     expect(page.get_by_label("Person")).to_have_value(re.compile(r"\d+"))
     expect(count_text).to_contain_text("of 25 photos")
@@ -491,7 +502,7 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     settings = page.get_by_role("dialog", name="Settings")
     expect(settings.get_by_text("Test Card (12 GB)")).to_be_visible()
     expect(settings.get_by_text("Recommended for this computer")).to_be_visible()
-    settings.get_by_role("button", name="Download…").click()
+    settings.get_by_role("button", name="Download…").first.click()  # the Photo Restoration pack
     confirm = page.get_by_role("alertdialog", name="Download from the Internet?")
     expect(confirm.get_by_text("huggingface.co", exact=False)).to_be_visible()
     expect(confirm.get_by_role("button", name=re.compile(r"Download \d+ GB"))).to_be_visible()

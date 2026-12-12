@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NO_EDITS,
   renderUrl,
@@ -37,6 +37,7 @@ interface Props {
   onDelete: (photoId: number) => void;
   onOpenSettings: () => void;
   aiVersion: number; // changes when AI tools were installed or changed in Settings
+  openVersion?: { photoId: number; versionId: number } | null; // show and compare this version (from a notification)
 }
 
 const isTyping = (target: EventTarget | null) =>
@@ -88,9 +89,12 @@ export default function Viewer(props: Props) {
 
   useEffect(() => localStorage.setItem("showDetails", showDetails ? "1" : "0"), [showDetails]);
 
+  const loadSeq = useRef(0);
   const loadVersions = useCallback(
     async (select?: number) => {
+      const seq = ++loadSeq.current;
       const { versions } = await versionApi.list(photo.id);
+      if (seq !== loadSeq.current) return; // a newer request (e.g. from a notification) wins
       setVersions(versions);
       setViewing(select ?? versions.find((v) => v.shown)?.id ?? 0);
     },
@@ -104,6 +108,15 @@ export default function Viewer(props: Props) {
     setMessage(null);
     loadVersions().catch(() => setViewing(0));
   }, [loadVersions]);
+
+  // Opened from a notification: show the version the job made, beside the one it came from.
+  const handledOpen = useRef<Props["openVersion"]>(null);
+  const openVersion = props.openVersion;
+  useEffect(() => {
+    if (!openVersion || openVersion === handledOpen.current || openVersion.photoId !== photo.id) return;
+    handledOpen.current = openVersion;
+    loadVersions(openVersion.versionId).then(() => setComparing(true), () => undefined);
+  }, [openVersion, photo.id, loadVersions]);
 
   const current = versions.find((v) => v.id === viewing);
   // Each version is compared with what it was made from (usually the original scan).

@@ -169,6 +169,10 @@ def test_custom_model_runs_every_tool(client):
     assert job["status"] == "done", job
     job = _wait(client, client.post("/api/photos/1/ai-edit", json={"task": "restore_color"}, headers=H).json()["job_id"])
     assert job["status"] == "done", job
+    # The notification names its photo and tool, so it can link back to the new version.
+    assert job["task_title"] == "Restore and Add Color"
+    assert job["photo"]["filename"] and job["photo"]["trashed"] is False
+    assert job["result"]["photo_id"] == 1 and job["result"]["version_id"] > 0
     job = _wait(client, client.post("/api/photos/1/ai-edit", json={"task": "colorize", "mode": "repaint"},
                                     headers=H).json()["job_id"])
     assert job["status"] == "done", job

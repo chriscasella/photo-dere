@@ -434,10 +434,47 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     page.wait_for_timeout(400)
     shot("23-ai-colorized")
 
-    # Dark mode: chosen in Settings, applied at once, remembered after a restart.
+    # --- Notifications: kept under one button, each naming and opening its photo
     page.keyboard.press("Escape")  # leaves the comparison
     page.keyboard.press("Escape")  # closes the viewer
     expect(page.locator(".viewer")).to_be_hidden()
+    page.evaluate("""fetch('/api/photos/1/ai-edit', {method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Photo-Archive': '1'},
+        body: JSON.stringify({task: 'enhance'})})""")
+    bell = page.get_by_role("button", name=re.compile("^Notifications"))
+    toast = page.locator(".toast")
+    expect(toast).to_contain_text("Grandpa's first car: Enhance finished", timeout=60_000)
+    shot("24-notification-toast")
+    toast.get_by_role("button", name="Open and Compare").click()
+    expect(page.locator(".version-chip.active")).to_contain_text("Enhanced")
+    expect(page.get_by_role("button", name="Stop Comparing")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_be_hidden()
+
+    expect(bell).to_have_accessible_name(re.compile(r"Notifications: \d+ new"))
+    bell.click()
+    panel = page.get_by_role("dialog", name="Notifications")
+    items = panel.locator(".notif-item")
+    cleaned = items.filter(has_text="Clean Up Dust & Scratches finished")
+    expect(cleaned).to_have_count(1)
+    expect(cleaned).to_contain_text("Grandpa's first car")
+    expect(items.filter(has_text="All photos are ready to view")).not_to_have_class(re.compile("new"))
+    page.wait_for_timeout(300)
+    shot("25-notifications")
+    expect(bell).to_have_accessible_name("Notifications")  # opening the list marks everything seen
+    cleaned.get_by_role("button", name="Open and Compare").click()
+    expect(panel).to_be_hidden()
+    expect(page.locator(".version-chip.active")).to_contain_text("Cleaned Up")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    bell.click()
+    panel.get_by_role("button", name="Clear All").click()
+    expect(panel.get_by_text("Nothing new")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+
+    # Dark mode: chosen in Settings, applied at once, remembered after a restart.
     html = page.locator("html")
     expect(html).to_have_attribute("data-theme", "light")  # headless Edge reports a light Windows theme
     page.get_by_role("button", name="⚙ Settings").click()

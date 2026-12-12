@@ -23,7 +23,7 @@ import RestoreDialog from "./RestoreDialog";
 import SettingsDialog from "./SettingsDialog";
 import { BACKUP_REMINDER_DAYS, daysAgo, safetyApi, type BackupStatus } from "../api";
 import { parentOf } from "../paths";
-import JobPanel from "./JobPanel";
+import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
 import PhotoGrid from "./PhotoGrid";
 import Viewer from "./Viewer";
 
@@ -63,6 +63,11 @@ export default function Library({ info }: Props) {
   const [toast, setToast] = useState<string | null>(null);
   // Photos the last toast reported as deleted, so it can offer to put them back.
   const [toastDeleted, setToastDeleted] = useState<number[] | null>(null);
+  // The photo the last toast was about, so it can offer to open it.
+  const [toastOpen, setToastOpen] = useState<OpenTarget | null>(null);
+  // Ask the viewer to show (and compare) one particular version.
+  const [openVersion, setOpenVersion] = useState<{ photoId: number; versionId: number } | null>(null);
+  const viewerPhotoId = useRef<number | null>(null);
   const [trashView, setTrashView] = useState(false);
   const anchor = useRef<number | null>(null);
 
@@ -98,11 +103,12 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     if (!toast) {
       setToastDeleted(null);
+      setToastOpen(null);
       return;
     }
-    const timer = window.setTimeout(() => setToast(null), toastDeleted ? 12000 : 7000);
+    const timer = window.setTimeout(() => setToast(null), toastDeleted || toastOpen ? 12000 : 7000);
     return () => window.clearTimeout(timer);
-  }, [toast, toastDeleted]);
+  }, [toast, toastDeleted, toastOpen]);
 
   // Poll background jobs; refresh the grid as imports add photos.
   const lastReload = useRef(0);
@@ -120,8 +126,18 @@ export default function Library({ info }: Props) {
         // A small import can start and finish between two polls, so also
         // refresh whenever a job finishes that we haven't seen finish yet.
         const finished = new Set(jobs.filter((j) => !isActive(j)).map((j) => j.id));
-        const newlyFinished = seenFinished.current !== null && [...finished].some((id) => !seenFinished.current!.has(id));
+        const justDone = seenFinished.current === null ? [] : jobs.filter((j) => finished.has(j.id) && !seenFinished.current!.has(j.id));
+        const newlyFinished = justDone.length > 0;
         seenFinished.current = finished;
+        // Announce what just finished, naming its photo; the viewer already reports on the photo it shows.
+        const announce = justDone.filter((j) => !isQuiet(j) && !(j.photo_id && j.photo_id === viewerPhotoId.current));
+        const latest = announce.sort((a, b) => b.id - a.id)[0];
+        if (latest) {
+          const name = photoName(latest);
+          setToast(name ? `${name}: ${describe(latest).text}` : describe(latest).text);
+          setToastDeleted(null);
+          setToastOpen(targetOf(latest));
+        }
         if ((active && now - lastReload.current > 2500) || (!active && wasActive.current) || newlyFinished) {
           lastReload.current = now;
           reloadPhotos();
@@ -228,6 +244,53 @@ export default function Library({ info }: Props) {
   function notify(text: string, deleted: number[] | null = null) {
     setToast(text);
     setToastDeleted(deleted);
+    setToastOpen(null);
+  }
+
+  function dismissJobs(ids: number[]) {
+    const gone = new Set(ids);
+    setJobs((js) => js.filter((j) => !gone.has(j.id)));
+    for (const id of ids) api.dismissJob(id).catch(() => {});
+  }
+
+  /** Open the photo a notification is about, even if the current search hides it. */
+  async function openPhoto(t: OpenTarget) {
+    setToast(null);
+    if (t.trashed) {
+      openTrash(true);
+      return;
+    }
+    const show = (list: PhotoSummary[]) => {
+      const index = list.findIndex((p) => p.id === t.photoId);
+      if (index < 0) {
+        setError("That photo isn't in the album any more.");
+        return;
+      }
+      setViewerIndex(index);
+      if (t.versionId) setOpenVersion({ photoId: t.photoId, versionId: t.versionId });
+    };
+    if (!trashView && photos?.some((p) => p.id === t.photoId)) {
+      show(photos);
+      return;
+    }
+    setTrashView(false);
+    setSelectMode(false);
+    setSearch("");
+    setFilters(NO_FILTERS);
+    try {
+      const { photos: all } = await api.photos(sort, NO_FILTERS);
+      setPhotos(all);
+      show(all);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function showNewest() {
+    openTrash(false);
+    setSearch("");
+    setFilters(NO_FILTERS);
+    setSort("imported_desc");
   }
 
   /** Delete moves photos to Recently Deleted; nothing leaves the disk. */
@@ -307,6 +370,18 @@ export default function Library({ info }: Props) {
   const total = facets?.total ?? info.archive?.photo_count ?? 0;
   const filtering = hasFilters(filters);
 
+  const notifications = (
+    <Notifications
+      jobs={jobs}
+      onCancel={(id) => api.cancelJob(id).catch(() => {})}
+      onDismiss={dismissJobs}
+      onOpenPhoto={(t) => void openPhoto(t)}
+      onShowNewest={showNewest}
+      onOpenSafety={() => setSafetyOpen(true)}
+    />
+  );
+  viewerPhotoId.current = viewerIndex !== null ? photos?.[viewerIndex]?.id ?? null : null;
+
   return (
     <div className="library">
       <header className="toolbar">
@@ -315,6 +390,7 @@ export default function Library({ info }: Props) {
         </div>
         {trashView ? (
           <div className="toolbar-controls">
+            {notifications}
             <button className="btn primary" onClick={() => openTrash(false)}>← Back to All Photos</button>
           </div>
         ) : (
@@ -338,6 +414,7 @@ export default function Library({ info }: Props) {
           <button className={`btn${selectMode ? " active" : ""}`} onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}>
             {selectMode ? "Done Selecting" : "Select Photos"}
           </button>
+          {notifications}
           <button className="btn" onClick={() => setSettingsOpen(true)} title="Settings, including the AI photo tools">
             ⚙ Settings
           </button>
@@ -494,15 +571,6 @@ export default function Library({ info }: Props) {
         </div>
       )}
 
-      <JobPanel
-        jobs={jobs}
-        onCancel={(id) => api.cancelJob(id).catch(() => {})}
-        onDismiss={(id) => {
-          setJobs((js) => js.filter((j) => j.id !== id));
-          api.dismissJob(id).catch(() => {});
-        }}
-      />
-
       {photos === null ? (
         <div className="center-fill muted">Loading photos…</div>
       ) : photos.length === 0 && trashView ? (
@@ -552,6 +620,11 @@ export default function Library({ info }: Props) {
       {toast && (
         <div className="toast" role="status">
           <span>{toast}</span>
+          {toastOpen && (
+            <button className="btn small" onClick={() => void openPhoto(toastOpen)}>
+              {toastOpen.trashed ? "Show" : toastOpen.versionId ? "Open and Compare" : "Open"}
+            </button>
+          )}
           {toastDeleted ? (
             <button className="btn small" onClick={() => { setToast(null); void putBack(toastDeleted); }}>Put Back</button>
           ) : lastChange && toast.startsWith("Updated") && (
@@ -607,6 +680,7 @@ export default function Library({ info }: Props) {
           onDelete={deleteFromViewer}
           onOpenSettings={() => setSettingsOpen(true)}
           aiVersion={aiVersion}
+          openVersion={openVersion}
         />
       )}
 

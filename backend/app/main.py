@@ -156,9 +156,33 @@ def list_jobs():
     with archive.db() as conn:
         rows = conn.execute(
             "SELECT * FROM jobs WHERE status IN ('queued','running') OR dismissed = 0 "
-            "ORDER BY id DESC LIMIT 50"
+            "ORDER BY id DESC LIMIT 100"
         ).fetchall()
-    return {"jobs": [jobs.job_to_dict(r) for r in rows]}
+        ids = sorted({r["photo_id"] for r in rows if r["photo_id"]})
+        photos = {
+            p["id"]: p
+            for p in conn.execute(
+                f"SELECT id, title, original_filename, fuzzy_date_display, trashed_at FROM photos "
+                f"WHERE id IN ({','.join('?' * len(ids))})",
+                ids,
+            )
+        } if ids else {}
+    out = []
+    for r in rows:
+        job = jobs.job_to_dict(r)
+        # Say which photo a notification is about, so it can link back to it.
+        p = photos.get(r["photo_id"])
+        job["photo"] = {
+            "title": p["title"] or "",
+            "filename": p["original_filename"],
+            "date": p["fuzzy_date_display"] or "",
+            "trashed": p["trashed_at"] is not None,
+        } if p else None
+        if r["type"] == "ai_edit":
+            task = generative.TASKS.get(json.loads(r["params_json"] or "{}").get("task", ""))
+            job["task_title"] = task.title if task else ""
+        out.append(job)
+    return {"jobs": out}
 
 
 @app.post("/api/jobs/{job_id}/cancel")

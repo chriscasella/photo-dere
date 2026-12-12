@@ -186,18 +186,7 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .empty h2 { font-size: 1.9rem; font-weight: 780; letter-spacing: -0.03em; }
 .empty .actions { justify-content: center; }
 
-/* Jobs */
-.job-panel { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.6rem 1.75rem 0; }
-.job-panel:empty { display: none; }
-.job-row {
-  display: flex; align-items: center; gap: 1rem; padding: 0.7rem 0.8rem 0.7rem 1.1rem;
-  background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent);
-  border-radius: var(--radius); box-shadow: var(--shadow-sm);
-}
-.job-row.done.ok { border-left-color: var(--ok); background: var(--ok-soft); }
-.job-row.done.warn { border-left-color: var(--warn); background: var(--warn-soft); }
-.job-row.done.bad { border-left-color: var(--bad); background: var(--bad-soft); }
-.job-text { flex: 1; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+/* Progress bars */
 .progress { flex: 0 0 34%; height: 10px; border-radius: 999px; background: var(--accent-soft); overflow: hidden; }
 .progress-fill { height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.4s ease; }
 .failure-list { margin: 0.4rem 0 0; padding-left: 1.2rem; max-height: 200px; overflow: auto; font-size: 0.9rem; }
@@ -555,3 +544,56 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
   font: inherit; font-size: 0.75rem; font-weight: 650; padding: 0 0.4rem; border-radius: 5px;
   border: 1px solid currentColor; opacity: 0.7;
 }
+
+/* Notifications: a toolbar button with a count; the list drops down beneath it. */
+.notif { position: relative; }
+.notif-button { position: relative; min-width: 48px; padding: 0 0.85rem; font-size: 1.05rem; }
+.notif-button.busy { font-size: 0.93rem; font-variant-numeric: tabular-nums; }
+.notif-badge {
+  position: absolute; top: -7px; right: -7px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 0.75rem; font-weight: 800; line-height: 1;
+  background: var(--accent); color: var(--accent-text); border: 2px solid var(--surface);
+}
+.notif-badge.bad { background: var(--danger); color: #fff; }
+.notif-ring {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  background: conic-gradient(var(--accent) var(--p), var(--accent-soft) 0);
+  -webkit-mask: radial-gradient(circle, transparent 5px, #000 5.5px); mask: radial-gradient(circle, transparent 5px, #000 5.5px);
+}
+.notif-panel {
+  position: absolute; z-index: 12; top: calc(100% + 8px); right: 0; width: min(470px, calc(100vw - 2rem));
+  max-height: min(72vh, 680px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-lg);
+  animation: rise 0.16s ease-out;
+}
+.notif-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.85rem 1rem 0.7rem 1.15rem; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.notif-head h2 { margin: 0; font-size: 1.1rem; }
+.notif-empty { margin: 0; padding: 1.1rem 1.2rem 1.4rem; }
+.notif-list { list-style: none; margin: 0; padding: 0.4rem; display: grid; gap: 2px; }
+.notif-list:empty { display: none; }
+.notif-item {
+  display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 0.8rem; align-items: start;
+  padding: 0.7rem 0.4rem 0.7rem 0.7rem; border-radius: 12px;
+}
+.notif-item.new { background: var(--accent-soft); }
+.notif-item.running { background: var(--surface-2); }
+.notif-thumb { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: var(--tile-bg); box-shadow: var(--shadow-sm); }
+.notif-thumb.icon { display: grid; place-items: center; font-size: 1.6rem; box-shadow: none; }
+.notif-item.tone-bad .notif-thumb { outline: 2px solid var(--bad); outline-offset: -2px; }
+.notif-text { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; font-size: 0.95rem; }
+.notif-text > strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 1rem; }
+.notif-text > strong .muted { font-weight: 500; }
+.notif-time { font-size: 0.82rem; margin-right: auto; }
+.notif-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; margin-top: 0.3rem; }
+.notif-actions .btn.small { min-height: 34px; padding: 0 0.75rem; font-size: 0.88rem; }
+.notif-thumb-link { all: unset; cursor: pointer; border-radius: 8px; }
+.notif-thumb-link:hover .notif-thumb { box-shadow: 0 0 0 2px var(--accent); }
+.notif-item .progress { width: 100%; flex: none; margin-top: 0.4rem; }
+.notif-dismiss {
+  width: 34px; height: 34px; border: none; border-radius: 50%; background: none; color: var(--muted);
+  font: inherit; font-size: 1.35rem; line-height: 1; cursor: pointer;
+}
+.notif-dismiss:hover { background: var(--surface-2); color: var(--text); }

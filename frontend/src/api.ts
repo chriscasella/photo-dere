@@ -39,6 +39,8 @@ export interface Job {
   cancel_requested: boolean;
   created_at: string;
   finished_at: string | null;
+  photo?: { title: string; filename: string; date: string; trashed: boolean } | null; // the photo it was for
+  task_title?: string; // which AI tool (ai_edit only)
 }
 
 export interface PhotoSummary {

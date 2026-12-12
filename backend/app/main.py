@@ -11,7 +11,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, imaging, importer, jobs, metadata, xmp  # noqa: F401  (importer registers its job handler)
+import json
+
+from fastapi.responses import Response
+
+from . import __version__, editing, imaging, importer, jobs, metadata, versions, xmp  # noqa: F401  (importer/versions register job handlers)
 from .archive import Archive, ArchiveError, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -218,6 +222,7 @@ def list_photos(
     with require_archive().db() as conn:
         rows = conn.execute(
             "SELECT p.id, p.sha256, p.title, p.fuzzy_date_display, p.width, p.height, "
+            "p.primary_derivative_id, "
             f"p.original_filename FROM photos p WHERE {' AND '.join(where)} ORDER BY {order}",
             args,
         ).fetchall()
@@ -225,7 +230,8 @@ def list_photos(
         "photos": [
             {
                 "id": r["id"],
-                "v": r["sha256"][:16],
+                # Changes whenever the shown version changes, so cached thumbnails refresh.
+                "v": f"{r['sha256'][:12]}.{r['primary_derivative_id'] or 0}",
                 "title": r["title"],
                 "date": r["fuzzy_date_display"],
                 "w": r["width"],
@@ -380,15 +386,15 @@ def facets():
     }
 
 
-def _display_file(photo_id: int, kind: str) -> FileResponse:
+def _display_file(photo_id: int, kind: str, version_id: int | None = None) -> FileResponse:
     archive = require_archive()
     row = _photo_row(archive, photo_id)
-    sha = row["sha256"]
-    path = archive.thumb_path(sha) if kind == "thumb" else archive.preview_path(sha)
-    if not path.exists():  # caches are regenerable
-        imaging.build_display_cache(
-            archive.path(row["original_path"]), archive.preview_path(sha), archive.thumb_path(sha)
-        )
+    vid = versions.primary_version(row) if version_id is None else version_id
+    try:
+        with archive.db() as conn:
+            path = versions.display_file(archive, conn, row, vid, kind)
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
     return FileResponse(path, media_type="image/webp", headers=_IMMUTABLE)
 
 
@@ -400,6 +406,113 @@ def photo_thumb(photo_id: int):
 @app.get("/api/photos/{photo_id}/preview")
 def photo_preview(photo_id: int):
     return _display_file(photo_id, "preview")
+
+
+# --- Versions & editing ------------------------------------------------------
+
+
+@app.get("/api/photos/{photo_id}/versions")
+def photo_versions(photo_id: int):
+    try:
+        with require_archive().db() as conn:
+            return {"versions": versions.list_versions(conn, photo_id)}
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That photo isn't in the archive.")
+
+
+@app.get("/api/photos/{photo_id}/versions/{version_id}/thumb")
+def version_thumb(photo_id: int, version_id: int):
+    return _display_file(photo_id, "thumb", version_id)
+
+
+@app.get("/api/photos/{photo_id}/versions/{version_id}/preview")
+def version_preview(photo_id: int, version_id: int):
+    return _display_file(photo_id, "preview", version_id)
+
+
+class ShowVersion(BaseModel):
+    version_id: int
+
+
+@app.post("/api/photos/{photo_id}/shown-version")
+def show_version(photo_id: int, req: ShowVersion):
+    try:
+        with require_archive().db() as conn:
+            versions.set_shown(conn, photo_id, req.version_id)
+            return {"versions": versions.list_versions(conn, photo_id)}
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
+
+
+@app.post("/api/photos/{photo_id}/versions/{version_id}/remove")
+def remove_version(photo_id: int, version_id: int):
+    try:
+        with require_archive().db() as conn:
+            versions.remove_version(conn, photo_id, version_id)
+            return {"versions": versions.list_versions(conn, photo_id)}
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _edit_params(raw: str | dict) -> editing.EditParams:
+    try:
+        return editing.EditParams.from_dict(json.loads(raw) if isinstance(raw, str) else raw)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, f"Those edit settings aren't valid: {e}")
+
+
+@app.get("/api/photos/{photo_id}/render")
+def render_edit_preview(photo_id: int, params: str = "{}", base: int = 0, crop: bool = True, size: int = 1400):
+    """Quick preview of edits, rendered from the cached preview image."""
+    archive = require_archive()
+    row = _photo_row(archive, photo_id)
+    p = _edit_params(params)
+    try:
+        with archive.db() as conn:
+            img = versions.base_preview(archive, conn, row, base)
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
+    data = versions.render_preview(img, p, include_crop=crop, max_side=max(200, min(size, 2048)))
+    return Response(data, media_type="image/webp", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/photos/{photo_id}/auto-straighten")
+def auto_straighten(photo_id: int, base: int = 0):
+    archive = require_archive()
+    row = _photo_row(archive, photo_id)
+    try:
+        with archive.db() as conn:
+            img = versions.base_preview(archive, conn, row, base)
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
+    return {"angle": editing.detect_skew(img)}
+
+
+class EditRequest(BaseModel):
+    base: int = 0
+    params: dict
+
+
+@app.post("/api/photos/{photo_id}/edits")
+def save_edit(photo_id: int, req: EditRequest):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    p = _edit_params(req.params)
+    if p.is_identity:
+        raise HTTPException(400, "No changes have been made yet.")
+    if req.base != versions.ORIGINAL:
+        with archive.db() as conn:
+            try:
+                versions.get_derivative(conn, photo_id, req.base)
+            except versions.VersionNotFound:
+                raise HTTPException(404, "That version of the photo doesn't exist.")
+    job_id = jobs.enqueue(
+        archive, "edit", {"photo_id": photo_id, "base": req.base, "edit": p.to_dict()}, photo_id=photo_id
+    )
+    state.runner.wake()
+    return {"job_id": job_id}
 
 
 # --- Desktop shell -----------------------------------------------------------

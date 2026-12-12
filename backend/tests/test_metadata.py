@@ -162,7 +162,9 @@ def test_v1_archive_is_migrated_with_backup(tmp_path, scans):
     conn = sqlite3.connect(archive.db_path)
     conn.executescript(
         "DROP TABLE photos_fts; DROP INDEX idx_persons_name; DROP INDEX idx_metadata_history_batch;"
-        "ALTER TABLE metadata_history DROP COLUMN undone; PRAGMA user_version = 1;"
+        "ALTER TABLE metadata_history DROP COLUMN undone;"
+        "ALTER TABLE derivatives DROP COLUMN trashed_at; ALTER TABLE derivatives DROP COLUMN label;"
+        "PRAGMA user_version = 1;"
     )
     conn.close()
 

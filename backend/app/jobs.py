@@ -102,6 +102,7 @@ def job_to_dict(row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "type": row["type"],
+        "photo_id": row["photo_id"],
         "status": row["status"],
         "progress": row["progress"],
         "message": row["message"],

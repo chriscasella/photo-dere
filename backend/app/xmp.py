@@ -61,7 +61,9 @@ def _bag(parent: ET.Element, name: str, values: list[str]) -> None:
             ET.SubElement(bag, _q("rdf:li")).text = v
 
 
-def build_xmp(photo: dict[str, Any], people: list[str], tags: list[str]) -> bytes:
+def build_xmp(
+    photo: dict[str, Any], people: list[str], tags: list[str], extra: dict[str, Any] | None = None
+) -> bytes:
     root = ET.Element(_q("x:xmpmeta"))
     root.set(_q("x:xmptk"), f"Family Photo Archive {__version__}")
     rdf = ET.SubElement(root, _q("rdf:RDF"))
@@ -88,6 +90,8 @@ def build_xmp(photo: dict[str, Any], people: list[str], tags: list[str]) -> byte
     _simple(d, "fpa:OriginalFilename", photo.get("original_filename"))
     _simple(d, "fpa:SourceFolder", photo.get("source_folder"))
     _simple(d, "fpa:SHA256", photo.get("sha256"))
+    for key, value in (extra or {}).items():
+        _simple(d, f"fpa:{key}", value)
 
     ET.indent(root, space=" ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -104,8 +108,34 @@ def write_sidecar(archive: Archive, photo: dict[str, Any], people: list[str], ta
     os.replace(tmp, dest)
 
 
+def derivative_extra(deriv: dict[str, Any], photo: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "DerivedFromSHA256": photo.get("sha256"),
+        "Operation": deriv.get("operation_type"),
+        "AIGenerated": "True" if deriv.get("is_ai_generated") else "False",
+        "AIModel": deriv.get("model_name"),
+        "EditParameters": deriv.get("parameters_json"),
+    }
+
+
+def embed_in_derivative(archive: Archive, deriv: dict[str, Any], photo: dict[str, Any],
+                        people: list[str], tags: list[str]) -> None:
+    from . import jpegmeta
+
+    path = archive.path(deriv["file_path"])
+    if path.suffix.lower() not in (".jpg", ".jpeg"):
+        return
+    extra = derivative_extra(deriv, photo)
+    packet = build_xmp(photo, people, tags, extra)
+    if len(packet) > 60_000:  # JPEG segment limit; the full story stays in the sidecar
+        packet = build_xmp({**photo, "description": ""}, people, tags, extra)
+    jpegmeta.write_xmp(path, packet)
+
+
 def write_sidecars(archive: Archive, photo_ids: list[int]) -> int:
-    """Rewrite sidecars for the given photos. Returns how many failed (logged)."""
+    """Write the metadata outside the database for the given photos: the
+    original's sidecar, and the copy embedded in each edited version.
+    Returns how many files failed (each is logged)."""
     from .metadata import photo_lists  # avoid import cycle
 
     failures = 0
@@ -114,10 +144,20 @@ def write_sidecars(archive: Archive, photo_ids: list[int]) -> int:
             row = conn.execute("SELECT * FROM photos WHERE id = ?", (pid,)).fetchone()
             if row is None:
                 continue
+            photo = dict(row)
             people, tags = photo_lists(conn, pid)
             try:
-                write_sidecar(archive, dict(row), people, tags)
+                write_sidecar(archive, photo, people, tags)
             except OSError:
                 failures += 1
                 log.exception("Could not write XMP sidecar for photo %s", pid)
+            derivs = conn.execute(
+                "SELECT * FROM derivatives WHERE photo_id = ? AND trashed_at IS NULL", (pid,)
+            ).fetchall()
+            for deriv in derivs:
+                try:
+                    embed_in_derivative(archive, dict(deriv), photo, people, tags)
+                except (OSError, ValueError):
+                    failures += 1
+                    log.exception("Could not embed metadata in derivative %s", deriv["id"])
     return failures

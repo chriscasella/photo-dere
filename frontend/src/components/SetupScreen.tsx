@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api, type AppStateInfo } from "../api";
 import { pickFolder } from "../native";
+import { parentOf } from "../paths";
+import RestoreDialog from "./RestoreDialog";
 
 const CLOUD_SYNC = /onedrive|dropbox|google drive|icloud/i;
 
@@ -13,6 +15,14 @@ export default function SetupScreen({ info, onChange }: Props) {
   const [location, setLocation] = useState(info.default_archive_root);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const restoreDialog = restoring && (
+    <RestoreDialog
+      suggestedParent={parentOf(info.default_archive_root)}
+      onDone={() => window.location.reload()}
+      onClose={() => setRestoring(false)}
+    />
+  );
 
   async function run(action: () => Promise<AppStateInfo>) {
     setBusy(true);
@@ -50,8 +60,12 @@ export default function SetupScreen({ info, onChange }: Props) {
             <button className="btn" disabled={busy} onClick={openExisting}>
               Find My Archive…
             </button>
+            <button className="btn" disabled={busy} onClick={() => setRestoring(true)}>
+              Restore from a Backup…
+            </button>
           </div>
         </div>
+        {restoreDialog}
       </div>
     );
   }
@@ -89,7 +103,12 @@ export default function SetupScreen({ info, onChange }: Props) {
         <button className="btn link" disabled={busy} onClick={openExisting}>
           Open an Existing Archive…
         </button>
+        <p className="muted">Setting up a new computer, or lost your archive?</p>
+        <button className="btn link" disabled={busy} onClick={() => setRestoring(true)}>
+          Restore from a Backup…
+        </button>
       </div>
+      {restoreDialog}
     </div>
   );
 }

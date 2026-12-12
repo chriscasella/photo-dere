@@ -1,5 +1,15 @@
 import { useState } from "react";
-import type { ImportResult, Job } from "../api";
+import { safetyApi, type ImportResult, type Job } from "../api";
+
+const RUNNING_LABEL: Record<string, string> = {
+  import: "Adding photos",
+  edit: "Saving your edited photo",
+  colorize: "Adding colour with AI",
+  backup: "Backing up",
+  verify: "Checking photos for damage",
+  export: "Exporting photos",
+  rebuild_cache: "Preparing photos for viewing",
+};
 
 interface Props {
   jobs: Job[];
@@ -44,7 +54,7 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
     return (
       <div className="job-row">
         <div className="job-text">
-          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : job.type === "edit" ? "Saving your edited photo" : job.type === "colorize" ? "Adding colour with AI" : "Adding photos"}</strong>
+          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : RUNNING_LABEL[job.type] ?? "Working"}</strong>
           <span className="muted">{job.status === "running" ? job.message : ""}</span>
         </div>
         <div className="progress" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
@@ -57,7 +67,7 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
     );
   }
 
-  const failures = r?.failures ?? [];
+  const failures = job.type === "import" ? r?.failures ?? [] : [];
   let text: string;
   let tone = "ok";
   if (job.type === "edit") {
@@ -74,6 +84,36 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
         ? "Colorizing was stopped. Nothing was changed."
         : `Adding colour didn't work: ${job.error ?? "unknown problem"}`;
     tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "backup") {
+    text = job.status === "done"
+      ? r?.failed
+        ? `Backup finished, but ${plural(r.failed, "file", "files")} couldn't be copied. Open Backup & Safety for details.`
+        : "Backup complete. Your photos are safe on the backup drive."
+      : job.status === "cancelled"
+        ? "Backup stopped. Run it again to finish."
+        : `The backup didn't finish: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" && !r?.failed ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "verify") {
+    text = job.status === "done"
+      ? !r?.problem_count
+        ? `All ${plural(r?.checked ?? 0, "original scan is", "original scans are")} undamaged.`
+        : !r.unresolved
+          ? `${plural(r.repaired, "damaged scan was", "damaged scans were")} repaired from your backup.`
+          : `${plural(r.unresolved, "photo has", "photos have")} damage that couldn't be repaired. Open Backup & Safety for details.`
+      : job.status === "cancelled"
+        ? "Check stopped."
+        : `The check didn't finish: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" && !r?.unresolved ? (r?.problem_count ? "warn" : "ok") : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "export") {
+    text = job.status === "done"
+      ? `Exported ${plural(r?.exported ?? 0, "photo", "photos")}${r?.failed ? `; ${plural(r.failed, "photo", "photos")} couldn't be exported` : ""}.`
+      : job.status === "cancelled"
+        ? `Export stopped.`
+        : `The export didn't finish: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" && !r?.failed ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "rebuild_cache") {
+    text = job.status === "failed" ? "Some photos couldn't be prepared for viewing." : "All photos are ready to view.";
+    tone = job.status === "failed" ? "warn" : "ok";
   } else if (job.status === "done") {
     text = importSummary(r);
     if (r?.failed) tone = "warn";
@@ -104,6 +144,11 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
           </ul>
         )}
       </div>
+      {job.type === "export" && r?.folder && (r.exported ?? 0) > 0 && (
+        <button className="btn small" onClick={() => void safetyApi.openFolder(r.folder).catch(() => undefined)}>
+          Open Folder
+        </button>
+      )}
       <button className="btn small" onClick={() => onDismiss(job.id)}>OK</button>
     </div>
   );

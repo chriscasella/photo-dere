@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,7 +18,8 @@ from fastapi.responses import Response
 
 from . import __version__, editing, imaging, importer, jobs, metadata, versions, xmp  # noqa: F401  (importer/versions register job handlers)
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
-from .archive import Archive, ArchiveError, open_or_create
+from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
+from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
 from .state import state
@@ -570,6 +572,134 @@ def start_colorize(photo_id: int, req: ColorizeRequest):
     )
     state.runner.wake()
     return {"job_id": job_id}
+
+
+# --- Backup, restore, integrity check, export ---------------------------------------
+
+
+def _folder(raw: str, what: str) -> Path:
+    raw = (raw or "").strip().strip('"')
+    path = Path(raw)
+    if not raw or not path.is_absolute():
+        raise HTTPException(400, f"Please choose a full folder location for the {what}.")
+    return path
+
+
+@app.get("/api/backup")
+def backup_status():
+    return backup.status(require_archive())
+
+
+class BackupRequest(BaseModel):
+    location: str | None = None
+
+
+@app.post("/api/backup")
+def start_backup(req: BackupRequest):
+    archive = require_archive()
+    try:
+        if req.location is not None:
+            backup.set_location(archive, _folder(req.location, "backup"))
+        else:
+            location = backup.status(archive)["location"]
+            if not location:
+                raise HTTPException(400, "Choose where to keep the backup first.")
+            backup.backup_root_for(archive, Path(location))
+    except backup.BackupError as e:
+        raise HTTPException(400, str(e))
+    job_id = jobs.enqueue(archive, "backup", {})
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+@app.post("/api/verify")
+def start_verify():
+    archive = require_archive()
+    job_id = jobs.enqueue(archive, "verify", {})
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+restore_task = backup.RestoreTask()
+
+
+@app.get("/api/restore/inspect")
+def inspect_backup(path: str):
+    try:
+        return backup.inspect_backup(_folder(path, "backup"))
+    except backup.BackupError as e:
+        raise HTTPException(400, str(e))
+
+
+class RestoreRequest(BaseModel):
+    backup: str
+    destination: str
+
+
+def _restored(archive: Archive) -> None:
+    state.set_archive(archive)
+    jobs.enqueue(archive, "rebuild_cache", {})
+    state.runner.wake()
+
+
+@app.post("/api/restore")
+def start_restore(req: RestoreRequest):
+    src, dest = _folder(req.backup, "backup"), _folder(req.destination, "restored archive")
+    if is_archive(dest):
+        raise HTTPException(400, "That folder already holds a photo archive. Please choose a new, empty folder.")
+    if state.archive is not None and backup._within(dest, state.archive.root):
+        raise HTTPException(400, "Please restore to a folder outside your current archive.")
+    try:
+        restore_task.start(src, dest, _restored)
+    except backup.BackupError as e:
+        raise HTTPException(400, str(e))
+    return restore_task.snapshot()
+
+
+@app.get("/api/restore")
+def restore_status():
+    return restore_task.snapshot()
+
+
+class ExportRequest(BaseModel):
+    photo_ids: list[int]
+    folder: str | None = None
+    version: str = "shown"
+
+
+@app.post("/api/exports")
+def start_export(req: ExportRequest):
+    archive = require_archive()
+    if not req.photo_ids:
+        raise HTTPException(400, "Please choose some photos to export.")
+    if req.folder:
+        folder = _folder(req.folder, "export")
+        if backup._within(folder, archive.root) and not backup._within(folder, archive.path("exports")):
+            raise HTTPException(400, "Please export to a folder outside the archive (or to its Exports folder).")
+    else:
+        from datetime import datetime
+
+        folder = archive.path("exports") / datetime.now().strftime("Export %Y-%m-%d %H.%M")
+    job_id = jobs.enqueue(
+        archive, "export",
+        {"photo_ids": req.photo_ids, "folder": str(folder), "version": req.version},
+    )
+    state.runner.wake()
+    return {"job_id": job_id, "folder": str(folder)}
+
+
+class OpenFolderRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/open-folder")
+def open_folder(req: OpenFolderRequest):
+    """Show a folder (an export or backup) in File Explorer."""
+    path = Path(req.path)
+    if not path.is_absolute() or not path.is_dir():
+        raise HTTPException(404, "That folder doesn't exist any more.")
+    os.startfile(str(path))  # type: ignore[attr-defined]  (Windows only)
+    return {"ok": True}
 
 
 # --- Desktop shell -----------------------------------------------------------

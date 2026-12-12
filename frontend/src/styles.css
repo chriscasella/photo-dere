@@ -263,7 +263,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
 
 /* Toast */
 .toast {
-  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); z-index: 30;
+  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); z-index: 18; /* above the viewer and editor, below dialogs */
   display: flex; align-items: center; gap: 0.8rem; padding: 0.7rem 0.8rem 0.7rem 1.2rem;
   background: #1c1c1e; color: #fff; border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
   font-weight: 600; max-width: calc(100% - 3rem);
@@ -360,3 +360,14 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
 .choice > span { display: grid; gap: 0.15rem; }
 .segmented { display: flex; gap: 0.5rem; }
 .segmented .btn { flex: 1; }
+
+/* Backup & safety */
+.backup-chip { white-space: nowrap; }
+.backup-chip.overdue { border-color: var(--warn); color: var(--warn); font-weight: 600; }
+.safety-dialog { max-width: 640px; }
+.safety-dialog h3 { margin: 0 0 0.4rem; font-size: 1.1rem; }
+.safety-section { padding: 1rem 0; border-top: 1px solid var(--border); }
+.safety-section:first-of-type { border-top: none; padding-top: 0.25rem; }
+.safety-section p { margin: 0.3rem 0 0.6rem; }
+.safety-progress { display: grid; gap: 0.4rem; margin: 0.5rem 0; }
+.modal .actions.end { align-items: center; }

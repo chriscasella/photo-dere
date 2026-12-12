@@ -227,6 +227,70 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_text("Undone: date and people on 3 photos")).to_be_visible()
     shot("12-undone")
 
+    # --- Backup to a "USB drive", check for damage ------------------------------
+    usb = data.parent / "USB"
+    usb.mkdir()
+    page.get_by_role("button", name="⚠ Not Backed Up").click()
+    safety = page.get_by_role("dialog", name="Backup & Safety")
+    answers.append(str(usb))
+    safety.get_by_role("button", name="Choose Where to Back Up…").click()
+    expect(safety.get_by_text("Backup complete.")).to_be_visible(timeout=60_000)
+    expect(safety.get_by_text("Last backup: today")).to_be_visible()
+    backup_root = usb / "Family Photo Archive Backup"
+    assert (backup_root / "backup-info.json").is_file()
+    assert len([p for p in (backup_root / "originals").rglob("*.jpg")]) == 25
+    safety.get_by_role("button", name="Check Photos for Damage").click()
+    expect(safety.get_by_text("All 25 original scans are exactly as they were imported.")).to_be_visible(timeout=60_000)
+    shot("13-backup")
+    safety.get_by_role("button", name="Close").click()
+    expect(page.get_by_role("button", name="✓ Backed Up today")).to_be_visible()
+
+    # --- Export two photos ---------------------------------------------------------
+    out = data.parent / "For the cousins"
+    page.get_by_role("button", name="Select Photos").click()
+    page.locator(".tile").nth(0).click()
+    page.locator(".tile").nth(1).click()
+    page.get_by_role("button", name="Export Selected…").click()
+    exp = page.get_by_role("dialog", name="Export 2 Photos")
+    answers.append(str(out))
+    exp.get_by_role("button", name="Choose a Folder…").click()
+    expect(exp.locator(".path-box")).to_have_text(str(out))
+    shot("14-export")
+    exp.get_by_role("button", name="Export 2 Photos").click()
+    expect(page.get_by_text("Exported 2 photos.")).to_be_visible(timeout=60_000)
+    exported = sorted(p.name for p in out.iterdir())
+    assert len(exported) == 2 and all(n.endswith(".jpg") for n in exported), exported
+    page.get_by_role("button", name="Done Selecting").click()
+
+    # --- Restore everything from the backup into a new folder -----------------------
+    page.get_by_role("button", name="✓ Backed Up today").click()
+    page.get_by_role("dialog", name="Backup & Safety").get_by_role("button", name="Restore from a Backup…").click()
+    rest = page.get_by_role("dialog", name="Restore from a Backup")
+    answers.append(str(usb))
+    rest.get_by_role("button", name="Choose the Backup…").click()
+    expect(rest.get_by_text("Found a backup of 25 photos")).to_be_visible()
+    expect(rest.locator(".path-box")).to_have_text(str(data / "Family Archive (restored)"))
+    shot("15-restore")
+    rest.get_by_role("button", name="Restore").click()
+    expect(rest).to_be_hidden(timeout=60_000)  # the app reloads into the restored archive
+    expect(page.get_by_text("25 photos", exact=True)).to_be_visible(timeout=30_000)
+    assert api("/api/state")["archive"]["root"] == str(data / "Family Archive (restored)")
+    expect(page.get_by_role("button", name="✓ Backed Up today")).to_be_visible()
+    page.wait_for_timeout(800)
+    shot("16-restored")
+
+
+def remove_tree(path: Path) -> None:
+    """Windows releases a killed process's files a moment after it exits."""
+    for attempt in range(20):
+        try:
+            shutil.rmtree(path, onexc=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
+
 
 def main() -> int:
     shots = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.gettempdir()) / "photo-archive-tour"
@@ -271,7 +335,7 @@ def main() -> int:
     finally:
         server.terminate()
         server.wait(10)
-        shutil.rmtree(work, onexc=lambda f, path, e: (os.chmod(path, stat.S_IWRITE), f(path)))
+        remove_tree(work)
     if errors:
         print("Browser errors:", *errors, sep="\n  ")
         return 1

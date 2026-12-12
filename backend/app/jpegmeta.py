@@ -83,3 +83,30 @@ def read_xmp(path: Path) -> bytes | None:
         if marker == 0xE1 and data[start + 4 : start + 4 + len(XMP_HEADER)] == XMP_HEADER:
             return data[start + 4 + len(XMP_HEADER) : end]
     return None
+
+
+EXIF_HEADER = b"Exif\x00\x00"
+
+
+def with_exif(data: bytes, exif: bytes) -> bytes:
+    """Replace the EXIF block (`exif` starts with b'Exif\\0\\0', as Pillow's
+    Exif.tobytes() gives it). Placed right after any JFIF/APP0 header, where
+    readers expect it. Image data is copied byte-for-byte."""
+    if not exif.startswith(EXIF_HEADER):
+        raise ValueError("EXIF payload must start with the Exif header")
+    if len(exif) + 2 > MAX_SEGMENT:
+        raise ValueError("EXIF too large for a single JPEG segment")
+    segment = b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif
+    out = bytearray(SOI)
+    inserted = False
+    for marker, start, end in _segments(data):
+        if not inserted and marker != 0xE0:
+            out += segment
+            inserted = True
+        if end is None:
+            out += data[start:]
+            break
+        if marker == 0xE1 and data[start + 4 : start + 4 + len(EXIF_HEADER)] == EXIF_HEADER:
+            continue  # old EXIF
+        out += data[start:end]
+    return bytes(out)

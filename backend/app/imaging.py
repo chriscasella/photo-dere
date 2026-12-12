@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,9 +120,20 @@ def load_rgb(path: Path, max_side: int | None = None) -> tuple[Image.Image, Imag
 
 def _save_webp(img: Image.Image, dest: Path, quality: int) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
-    img.save(tmp, format="WEBP", quality=quality, method=4)
-    os.replace(tmp, dest)
+    # A unique temporary name: a background job and an on-screen request may
+    # build the same cached image at the same moment.
+    tmp = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        img.save(tmp, format="WEBP", quality=quality, method=4)
+        try:
+            os.replace(tmp, dest)
+        except PermissionError:
+            if not dest.exists():
+                raise
+            # The other writer won (Windows won't replace a file being read);
+            # its copy is identical, so this one isn't needed.
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def build_display_cache(original: Path, preview_dest: Path, thumb_dest: Path) -> ImageInfo:

@@ -16,7 +16,12 @@ import {
   type SortOrder,
 } from "../api";
 import { pickFiles, pickFolder } from "../native";
+import BackupDialog from "./BackupDialog";
 import BulkEditDialog from "./BulkEditDialog";
+import ExportDialog from "./ExportDialog";
+import RestoreDialog from "./RestoreDialog";
+import { BACKUP_REMINDER_DAYS, daysAgo, safetyApi, type BackupStatus } from "../api";
+import { parentOf } from "../paths";
 import JobPanel from "./JobPanel";
 import PhotoGrid from "./PhotoGrid";
 import Viewer from "./Viewer";
@@ -42,6 +47,14 @@ export default function Library({ info }: Props) {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [safetyOpen, setSafetyOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const refreshBackup = useCallback(() => {
+    safetyApi.status().then(setBackupStatus, () => undefined);
+  }, []);
+  useEffect(refreshBackup, [refreshBackup]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const anchor = useRef<number | null>(null);
@@ -93,7 +106,10 @@ export default function Library({ info }: Props) {
         if ((active && now - lastReload.current > 2500) || (!active && wasActive.current)) {
           lastReload.current = now;
           reloadPhotos();
-          if (!active) refreshMeta();
+          if (!active) {
+            refreshMeta();
+            refreshBackup();
+          }
         }
         wasActive.current = active;
       } catch {
@@ -106,15 +122,15 @@ export default function Library({ info }: Props) {
       stopped = true;
       window.clearInterval(id);
     };
-  }, [reloadPhotos, refreshMeta]);
+  }, [reloadPhotos, refreshMeta, refreshBackup]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selectMode && viewerIndex === null && !bulkOpen) exitSelect();
+      if (e.key === "Escape" && selectMode && viewerIndex === null && !bulkOpen && !exportOpen) exitSelect();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectMode, viewerIndex, bulkOpen]);
+  }, [selectMode, viewerIndex, bulkOpen, exportOpen]);
 
   async function startImport(paths: string[] | null) {
     if (!paths) return;
@@ -197,6 +213,8 @@ export default function Library({ info }: Props) {
   };
 
   const count = photos?.length ?? 0;
+  const backupOverdue = !!backupStatus && backupStatus.photos > 0 &&
+    (backupStatus.days_since === null || backupStatus.days_since >= BACKUP_REMINDER_DAYS);
   const total = facets?.total ?? info.archive?.photo_count ?? 0;
   const filtering = hasFilters(filters);
 
@@ -210,6 +228,17 @@ export default function Library({ info }: Props) {
           {lastChange && (
             <button className="btn undo" onClick={undo} title="Undo the most recent change to photo details">
               ↶ Undo: {lastChange.summary}
+            </button>
+          )}
+          {backupStatus && (
+            <button
+              className={`btn backup-chip${backupOverdue ? " overdue" : ""}`}
+              onClick={() => setSafetyOpen(true)}
+              title="Back up your archive, check it for damage, or restore it"
+            >
+              {backupStatus.days_since === null
+                ? backupStatus.photos > 0 ? "⚠ Not Backed Up" : "Backup"
+                : `${backupOverdue ? "⚠ " : "✓ "}Backed Up ${daysAgo(backupStatus.days_since)}`}
             </button>
           )}
           <button className={`btn${selectMode ? " active" : ""}`} onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}>
@@ -289,6 +318,9 @@ export default function Library({ info }: Props) {
             </button>
             {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
             <span className="filler" />
+            <button className="btn" disabled={selected.size === 0} onClick={() => setExportOpen(true)}>
+              Export Selected…
+            </button>
             <button className="btn primary" disabled={selected.size === 0} onClick={() => setBulkOpen(true)}>
               Edit Selected…
             </button>
@@ -387,6 +419,33 @@ export default function Library({ info }: Props) {
           )}
           <button className="btn small" onClick={() => setToast(null)}>OK</button>
         </div>
+      )}
+
+      {exportOpen && (
+        <ExportDialog
+          photoIds={photos?.filter((p) => selected.has(p.id)).map((p) => p.id) ?? []}
+          onStarted={async () => {
+            setExportOpen(false);
+            setJobs((await api.jobs()).jobs);
+          }}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
+
+      {safetyOpen && (
+        <BackupDialog
+          onClose={() => setSafetyOpen(false)}
+          onChanged={refreshBackup}
+          onRestore={() => { setSafetyOpen(false); setRestoreOpen(true); }}
+        />
+      )}
+
+      {restoreOpen && (
+        <RestoreDialog
+          suggestedParent={parentOf(info.archive?.root ?? info.default_archive_root)}
+          onDone={() => window.location.reload()}
+          onClose={() => setRestoreOpen(false)}
+        />
       )}
 
       {bulkOpen && (

@@ -33,7 +33,8 @@ export interface Job {
   status: JobStatus;
   progress: number;
   message: string;
-  result: (ImportResult & Partial<EditResult>) | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  result: (ImportResult & Partial<EditResult> & Record<string, any>) | null;
   error: string | null;
   cancel_requested: boolean;
   created_at: string;
@@ -283,3 +284,73 @@ export async function waitForJob(jobId: number, onProgress?: (job: Job) => void)
     await new Promise((r) => setTimeout(r, 400));
   }
 }
+
+// --- Backup, restore, integrity check, export ----------------------------------------
+
+export interface VerifySummary {
+  checked: number;
+  db_ok: boolean;
+  problem_count: number;
+  repaired: number;
+  unresolved: number;
+  checked_at: string;
+}
+
+export interface BackupStatus {
+  location: string | null;
+  available: boolean;
+  same_drive: boolean;
+  last_backup_at: string | null;
+  days_since: number | null;
+  last_summary: { copied: number; failed: number; photos: number; folder: string } | null;
+  photos: number;
+  last_verify: VerifySummary | null;
+}
+
+export interface BackupInfo {
+  folder: string;
+  last_backup_at: string | null;
+  photos: number | null;
+  complete: boolean;
+}
+
+export interface RestoreState {
+  running: boolean;
+  progress?: number;
+  message?: string;
+  error?: string | null;
+  done?: boolean;
+  destination?: string;
+}
+
+export interface VerifyProblem {
+  photo_id: number;
+  filename: string;
+  problem: "missing" | "changed" | "version missing";
+  repaired: boolean;
+}
+
+export const safetyApi = {
+  status: () => request<BackupStatus>("GET", "/api/backup"),
+  backup: (location?: string) =>
+    request<{ job_id: number }>("POST", "/api/backup", location === undefined ? {} : { location }),
+  verify: () => request<{ job_id: number }>("POST", "/api/verify"),
+  inspectBackup: (path: string) =>
+    request<BackupInfo>("GET", `/api/restore/inspect?path=${encodeURIComponent(path)}`),
+  restore: (backup: string, destination: string) =>
+    request<RestoreState>("POST", "/api/restore", { backup, destination }),
+  restoreStatus: () => request<RestoreState>("GET", "/api/restore"),
+  exportPhotos: (photoIds: number[], folder: string | null, version: "shown" | "original") =>
+    request<{ job_id: number; folder: string }>("POST", "/api/exports", { photo_ids: photoIds, folder, version }),
+  openFolder: (path: string) => request("POST", "/api/open-folder", { path }),
+};
+
+/** "today", "yesterday", "12 days ago" */
+export function daysAgo(days: number | null): string {
+  if (days === null) return "never";
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  return `${days.toLocaleString()} days ago`;
+}
+
+export const BACKUP_REMINDER_DAYS = 30;

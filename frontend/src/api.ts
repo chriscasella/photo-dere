@@ -21,13 +21,19 @@ export interface ImportResult {
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+export interface EditResult {
+  photo_id: number;
+  version_id: number;
+}
+
 export interface Job {
   id: number;
-  type: string;
+  type: "import" | "edit" | string;
+  photo_id: number | null;
   status: JobStatus;
   progress: number;
   message: string;
-  result: ImportResult | null;
+  result: (ImportResult & Partial<EditResult>) | null;
   error: string | null;
   cancel_requested: boolean;
   created_at: string;
@@ -178,3 +184,76 @@ export const thumbUrl = (p: PhotoSummary) => `/api/photos/${p.id}/thumb?v=${p.v}
 export const previewUrl = (p: PhotoSummary) => `/api/photos/${p.id}/preview?v=${p.v}`;
 
 export const isActive = (job: Job) => job.status === "queued" || job.status === "running";
+
+// --- Versions & editing ------------------------------------------------------
+
+export interface EditParams {
+  rotate: number;
+  straighten: number;
+  crop: [number, number, number, number] | null;
+  exposure: number;
+  brightness: number;
+  contrast: number;
+  auto_levels: boolean;
+}
+
+export const NO_EDITS: EditParams = {
+  rotate: 0,
+  straighten: 0,
+  crop: null,
+  exposure: 0,
+  brightness: 0,
+  contrast: 0,
+  auto_levels: false,
+};
+
+export const sameEdits = (a: EditParams, b: EditParams) => JSON.stringify(a) === JSON.stringify(b);
+
+export interface Version {
+  id: number;
+  kind: "original" | "edit" | "restore" | "colorize" | "cleanup" | "upscale";
+  label: string;
+  width: number | null;
+  height: number | null;
+  is_ai: boolean;
+  params: EditParams | null;
+  base: number | null;
+  created_at: string;
+  shown: boolean;
+}
+
+export const versionApi = {
+  list: (photoId: number) => request<{ versions: Version[] }>("GET", `/api/photos/${photoId}/versions`),
+  show: (photoId: number, versionId: number) =>
+    request<{ versions: Version[] }>("POST", `/api/photos/${photoId}/shown-version`, { version_id: versionId }),
+  remove: (photoId: number, versionId: number) =>
+    request<{ versions: Version[] }>("POST", `/api/photos/${photoId}/versions/${versionId}/remove`),
+  autoStraighten: (photoId: number, base: number) =>
+    request<{ angle: number }>("GET", `/api/photos/${photoId}/auto-straighten?base=${base}`),
+  saveEdit: (photoId: number, base: number, params: EditParams) =>
+    request<{ job_id: number }>("POST", `/api/photos/${photoId}/edits`, { base, params }),
+};
+
+export const versionPreviewUrl = (photoId: number, versionId: number) =>
+  `/api/photos/${photoId}/versions/${versionId}/preview`;
+export const versionThumbUrl = (photoId: number, versionId: number) =>
+  `/api/photos/${photoId}/versions/${versionId}/thumb`;
+export const renderUrl = (photoId: number, base: number, params: EditParams, crop: boolean, size: number) =>
+  `/api/photos/${photoId}/render?${new URLSearchParams({
+    base: String(base),
+    params: JSON.stringify(params),
+    crop: String(crop),
+    size: String(Math.round(size)),
+  })}`;
+
+export async function waitForJob(jobId: number, onProgress?: (job: Job) => void): Promise<Job> {
+  for (;;) {
+    const { jobs } = await api.jobs();
+    const job = jobs.find((j) => j.id === jobId);
+    if (job) {
+      onProgress?.(job);
+      if (!isActive(job)) return job;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}

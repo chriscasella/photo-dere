@@ -59,6 +59,55 @@ def test_auto_levels_restores_faded_contrast():
     assert out.min() <= 5 and out.max() >= 250
 
 
+def test_auto_levels_keeps_sepia_tone():
+    """A faded sepia print gets its contrast back but stays sepia: no invented colours."""
+    rng = np.random.default_rng(1)
+    luma = rng.random((200, 200)) * 0.35 + 0.35  # faded: squeezed into the middle
+    sepia = np.stack([luma * 1.0, luma * 0.85, luma * 0.65], axis=-1)
+    img = Image.fromarray((sepia * 255).astype(np.uint8))
+    assert editing.is_toned_monochrome(img)
+    out = np.asarray(editing.render(img, EditParams(auto_levels=True)), dtype=np.float32)
+    assert out.max() - out.min() > 200  # contrast restored
+    r, g, b = out[..., 0].mean(), out[..., 1].mean(), out[..., 2].mean()
+    assert r > g > b  # still warm-toned, not shifted toward blue
+
+
+def _scene() -> np.ndarray:
+    """A simple colourful 'photo': blue sky, green grass, skin-toned figure, red car."""
+    img = np.zeros((240, 320, 3), dtype=np.float32)
+    img[:120] = (0.45, 0.65, 0.9)
+    img[120:] = (0.3, 0.6, 0.25)
+    img[60:200, 130:180] = (0.9, 0.7, 0.6)
+    img[170:220, 200:300] = (0.8, 0.15, 0.15)
+    return img
+
+
+def test_colour_photo_is_not_treated_as_monochrome():
+    rng = np.random.default_rng(2)
+    assert not editing.is_toned_monochrome(Image.fromarray(rng.integers(0, 255, (100, 100, 3), dtype=np.uint8)))
+    assert not editing.is_toned_monochrome(Image.fromarray((_scene() * 255).astype(np.uint8)))
+
+
+def test_badly_faded_colour_print_still_counts_as_colour():
+    """1970s print whose cyan dye has faded: everything washed out and magenta-red."""
+    faded = _scene() * 0.45 + np.array([0.5, 0.3, 0.38]) * 0.55
+    img = Image.fromarray((np.clip(faded, 0, 1) * 255).astype(np.uint8))
+    assert not editing.is_toned_monochrome(img)
+    out = np.asarray(editing.render(img, EditParams(auto_levels=True)), dtype=np.float32)
+    sky = out[:100, :100].mean(axis=(0, 1))
+    assert sky[2] > sky[0]  # the sky is blue again
+
+
+@pytest.mark.parametrize("tint", [(1.0, 0.85, 0.65), (0.7, 0.85, 1.0), (1, 1, 1)])
+def test_toned_prints_with_wide_range_are_monochrome(tint):
+    """Sepia, cyanotype and neutral prints with full tonal range plus paper texture."""
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:240, 0:320]
+    luma = 0.5 + 0.4 * np.sin(x / 30) * np.cos(y / 40) + rng.normal(0, 0.03, (240, 320))
+    img = np.clip(luma[..., None] * np.array(tint) + 0.05, 0, 1)
+    assert editing.is_toned_monochrome(Image.fromarray((img * 255).astype(np.uint8)))
+
+
 def test_brightness_and_exposure_direction():
     grey = Image.new("RGB", (10, 10), (100, 100, 100))
     assert editing.render(grey, EditParams(brightness=50)).getpixel((0, 0))[0] > 100

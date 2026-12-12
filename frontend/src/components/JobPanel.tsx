@@ -44,7 +44,7 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
     return (
       <div className="job-row">
         <div className="job-text">
-          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : "Adding photos"}</strong>
+          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : job.type === "edit" ? "Saving your edited photo" : "Adding photos"}</strong>
           <span className="muted">{job.status === "running" ? job.message : ""}</span>
         </div>
         <div className="progress" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
@@ -60,7 +60,14 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
   const failures = r?.failures ?? [];
   let text: string;
   let tone = "ok";
-  if (job.status === "done") {
+  if (job.type === "edit") {
+    text = job.status === "done"
+      ? "Your edited photo was saved as a new version. The original is unchanged."
+      : job.status === "cancelled"
+        ? "Saving the edit was stopped. Nothing was changed."
+        : `Saving the edited photo didn't work: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.status === "done") {
     text = importSummary(r);
     if (r?.failed) tone = "warn";
   } else if (job.status === "cancelled") {

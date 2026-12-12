@@ -92,30 +92,76 @@ def straighten(img: Image.Image, degrees: float) -> Image.Image:
     return rotated.crop((left, top, left + cw, top + ch))
 
 
-def _levels(img: Image.Image, cutoff: float = 0.005) -> list[np.ndarray]:
-    """Per-channel black/white points ignoring the extreme `cutoff` of pixels."""
-    sample = img if max(img.size) <= 1024 else img.resize(
-        (max(1, img.width * 1024 // max(img.size)), max(1, img.height * 1024 // max(img.size))),
-        Image.Resampling.BILINEAR,
-    )
-    hist = np.asarray(sample.histogram(), dtype=np.float64).reshape(3, 256)
-    curves = []
+def _sample(img: Image.Image, side: int = 1024) -> Image.Image:
+    if max(img.size) <= side:
+        return img
+    scale = side / max(img.size)
+    return img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.Resampling.BILINEAR)
+
+
+def is_toned_monochrome(img: Image.Image) -> bool:
+    """True for black-and-white and sepia/cyanotype-toned prints.
+
+    Grey prints have almost no colour. Toned prints have colour, but it's one
+    hue everywhere (only its strength follows brightness), whereas even a
+    badly faded colour photo still has skies, skin and grass pointing in
+    different hue directions."""
+    ycc = np.asarray(_sample(img, 512).convert("YCbCr"), dtype=np.float32)
+    cb, cr = ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    chroma = np.hypot(cb, cr)
+    if float(np.percentile(chroma, 90)) < 6.0:
+        return True  # black and white
+    coloured = chroma > 4.0
+    if coloured.mean() < 0.05:
+        return True
+    hue = np.arctan2(cr[coloured], cb[coloured])
+    # Circular spread of hue, weighted by colour strength.
+    w = chroma[coloured]
+    resultant = np.hypot((w * np.cos(hue)).sum(), (w * np.sin(hue)).sum()) / w.sum()
+    return float(resultant) > 0.97  # ≈ within ±14° of one hue
+
+
+def _stretch(hist: np.ndarray, cutoff: float) -> np.ndarray:
     x = np.arange(256, dtype=np.float64)
+    cdf = np.cumsum(hist) / max(hist.sum(), 1)
+    lo = int(np.searchsorted(cdf, cutoff))
+    hi = int(np.searchsorted(cdf, 1 - cutoff))
+    if hi - lo < 16:  # nearly flat: leave it alone
+        return x / 255.0
+    return np.clip((x - lo) / (hi - lo), 0, 1)
+
+
+def _to_lut(curve: np.ndarray) -> list[int]:
+    return np.round(np.clip(curve, 0, 1) * 255).astype(int).tolist()
+
+
+def fix_fading(img: Image.Image, cutoff: float = 0.005) -> Image.Image:
+    """Restore the full tonal range, ignoring the extreme `cutoff` of pixels.
+
+    Colour photos: each channel separately, which also removes the colour
+    casts left by faded dyes. Toned monochrome prints (sepia, B&W): only the
+    brightness is stretched and the tint is kept exactly; stretching the
+    channels would invent false colours or exaggerate the tint."""
+    sample = _sample(img)
+    if is_toned_monochrome(sample):
+        curve = _stretch(np.asarray(sample.convert("L").histogram(), dtype=np.float64), cutoff)
+        y, cb, cr = img.convert("YCbCr").split()
+        return Image.merge("YCbCr", (y.point(_to_lut(curve)), cb, cr)).convert("RGB")
+    hist = np.asarray(sample.histogram(), dtype=np.float64).reshape(3, 256)
+    lut: list[int] = []
     for channel in hist:
-        cdf = np.cumsum(channel) / max(channel.sum(), 1)
-        lo = int(np.searchsorted(cdf, cutoff))
-        hi = int(np.searchsorted(cdf, 1 - cutoff))
-        if hi - lo < 16:  # nearly flat channel: leave it alone
-            curves.append(x / 255.0)
-        else:
-            curves.append(np.clip((x - lo) / (hi - lo), 0, 1))
-    return curves
+        lut.extend(_to_lut(_stretch(channel, cutoff)))
+    return img.point(lut)
 
 
 def tone(img: Image.Image, p: EditParams) -> Image.Image:
     if not p.has_tone:
         return img
-    channels = _levels(img) if p.auto_levels else [np.arange(256) / 255.0] * 3
+    if p.auto_levels:
+        img = fix_fading(img)
+    if not (p.exposure or p.brightness or p.contrast):
+        return img
+    channels = [np.arange(256) / 255.0] * 3
     gamma = 2 ** (-p.brightness / 100)  # +100 brightens midtones, keeps black & white
     contrast = 1 + p.contrast / 100  # 0 (flat grey) .. 2
     gain = 2 ** p.exposure

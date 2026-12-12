@@ -1,0 +1,254 @@
+"""End-to-end UI tour: drives the real app in headless Edge and saves a
+screenshot of each step. Run after building the frontend:
+
+    backend/.venv/Scripts/python backend/ui_tests/tour.py [output-folder]
+
+Uses a throwaway archive in a temp folder; never touches real data.
+Exits non-zero if any step fails."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+from playwright.sync_api import Page, expect, sync_playwright
+
+BACKEND = Path(__file__).resolve().parents[1]
+PORT = 8799
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+def make_scans(folder: Path) -> None:
+    """Sample 'scans': faded sepia prints, one placed crooked on the scanner."""
+    (folder / "Box 1").mkdir(parents=True)
+    rng = np.random.default_rng(7)
+    for i in range(24):
+        w, h = (900, 640) if i % 3 else (640, 860)
+        y, x = np.mgrid[0:h, 0:w]
+        base = 0.5 + 0.25 * np.sin(x / (60 + i * 3)) * np.cos(y / (80 + i * 2))
+        base += rng.normal(0, 0.03, (h, w))
+        sepia = np.stack([base * 0.55 + 0.38, base * 0.45 + 0.36, base * 0.30 + 0.33], axis=-1)  # faded, low contrast
+        img = Image.fromarray((np.clip(sepia, 0, 1) * 255).astype(np.uint8))
+        d = ImageDraw.Draw(img)
+        d.ellipse((w * 0.35, h * 0.25, w * 0.6, h * 0.6), fill=(120, 95, 70))
+        d.rectangle((w * 0.3, h * 0.6, w * 0.65, h * 0.95), fill=(110, 88, 66))
+        img = img.filter(ImageFilter.GaussianBlur(1))
+        img.save(folder / ("Box 1" if i % 2 else "") / f"scan_{i:03}.jpg", quality=88)
+
+    # A print lying 4° off-square on a white scanner bed.
+    bed = Image.new("RGB", (1100, 900), (246, 246, 244))
+    print_ = Image.new("RGB", (760, 560), (250, 247, 238))
+    ImageDraw.Draw(print_).rectangle((30, 30, 730, 470), fill=(150, 120, 90))
+    ImageDraw.Draw(print_).line((30, 300, 730, 300), fill=(90, 70, 50), width=8)
+    print_ = print_.rotate(4, expand=True, fillcolor=(246, 246, 244), resample=Image.Resampling.BICUBIC)
+    bed.paste(print_, ((1100 - print_.width) // 2, (900 - print_.height) // 2))
+    bed.save(folder / "zz_crooked.jpg", quality=92)
+
+
+def wait_for_server() -> None:
+    for _ in range(200):
+        try:
+            urllib.request.urlopen(f"{BASE}/api/health")
+            return
+        except Exception:
+            time.sleep(0.1)
+    raise RuntimeError("server did not start")
+
+
+def api(path: str):
+    return json.load(urllib.request.urlopen(BASE + path))
+
+
+def drag(page: Page, selector: str, dx: float, dy: float) -> None:
+    box = page.locator(selector).bounding_box()
+    assert box
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + dx / 2, y + dy / 2, steps=5)
+    page.mouse.move(x + dx, y + dy, steps=5)
+    page.mouse.up()
+
+
+def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
+    shot = lambda name: page.screenshot(path=shots / f"{name}.png")  # noqa: E731
+    answers: list[str] = []
+    page.on("dialog", lambda d: d.accept(answers.pop(0)) if d.type == "prompt" else d.accept())
+
+    # --- Setup & import -------------------------------------------------------
+    page.goto(BASE)
+    expect(page.get_by_text("Welcome to Family Photo Archive")).to_be_visible()
+    shot("01-setup")
+    answers.append(str(data))
+    page.get_by_role("button", name="Choose a Different Place…").click()
+    # The folder picker answers asynchronously: only create once the chosen place is shown.
+    expect(page.locator(".path-box")).to_have_text(str(data / "Family Archive"), timeout=10_000)
+    page.get_by_role("button", name="Create My Archive").click()
+    expect(page.get_by_text("Let's add your first photos")).to_be_visible()
+    assert api("/api/state")["archive"]["root"] == str(data / "Family Archive")
+    answers.append(str(scans))
+    page.get_by_role("button", name="Add a Folder of Photos…").click()
+    expect(page.get_by_text("Added 25 photos.")).to_be_visible(timeout=60_000)
+    page.wait_for_timeout(500)
+    shot("02-imported")
+    page.get_by_role("button", name="OK", exact=True).click()
+
+    # --- Details ----------------------------------------------------------------
+    page.locator(".tile").first.click()
+    page.get_by_label("Title").fill("Grandpa's first car")
+    page.get_by_label("When was it taken?").fill("summer 54")
+    expect(page.get_by_text("Understood as: Sometime between June 1954 and August 1954")).to_be_visible()
+    page.get_by_label("Where?").click()
+    people = page.get_by_role("combobox", name="People in this photo")
+    people.fill("Grandpa Joe")
+    people.press("Enter")
+    people.fill("Aunt Mary")
+    people.press("Enter")
+    page.get_by_label("The story").fill("He drove it home from the dealer and honked the whole way.")
+    page.get_by_label("Title").click()
+    expect(page.get_by_text("✓ Saved")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert api("/api/photos/1")["people"] == ["Grandpa Joe", "Aunt Mary"]
+    assert api("/api/photos/1")["date_text"] == "Summer 1954"
+    shot("03-details")
+
+    # --- Edit: turn, fix fading, brighten, crop, save --------------------------
+    page.get_by_role("button", name="✎ Edit Photo").click()
+    expect(page.get_by_text("Editing: Grandpa's first car")).to_be_visible()
+    page.get_by_role("button", name="⟳ Turn Right").click()
+    page.get_by_text("Fix faded colours").click()
+    page.get_by_label("Brightness").focus()
+    for _ in range(15):
+        page.keyboard.press("ArrowRight")
+    page.get_by_role("button", name="Crop Photo").click()
+    expect(page.locator(".crop-rect")).to_be_visible()
+    page.wait_for_timeout(400)
+    drag(page, ".crop-handle.se", -120, -160)
+    drag(page, ".crop-handle.nw", 40, 60)
+    shot("04-cropping")
+    page.get_by_role("button", name="Done Cropping").click()
+    expect(page.locator(".editor-loading")).to_be_hidden(timeout=10_000)
+    shot("05-editor")
+    page.get_by_role("button", name="Save as New Version").click()
+    expect(page.locator(".version-message")).to_contain_text("Saved as a new version", timeout=60_000)
+    versions = api("/api/photos/1/versions")["versions"]
+    assert [v["kind"] for v in versions] == ["original", "edit"], versions
+    edit = versions[1]
+    assert edit["shown"] and edit["params"]["rotate"] == 90 and edit["params"]["auto_levels"]
+    assert edit["params"]["brightness"] == 15 and edit["params"]["crop"], edit["params"]
+    assert edit["height"] > edit["width"] or edit["params"]["crop"]  # turned
+    page.wait_for_timeout(400)
+    shot("06-new-version")
+
+    # --- Compare & switch back -------------------------------------------------
+    page.get_by_role("button", name="Compare with Original").click()
+    expect(page.locator(".compare-side, .compare-slider")).to_be_visible()
+    page.wait_for_timeout(400)
+    shot("07-compare")
+    page.get_by_role("button", name="Stop Comparing").click()
+    page.get_by_role("listitem").filter(has_text="Original scan").click()
+    page.get_by_role("button", name="Show the Original in the Album").click()
+    expect(page.locator(".version-message")).to_have_text("The original scan is now shown in the album.")
+    assert api("/api/photos/1/versions")["versions"][0]["shown"]
+    page.get_by_role("listitem").filter(has_text="Edited").click()
+    page.get_by_role("button", name="Show This Version in the Album").click()
+
+    # --- Refine the edit: settings carry over -----------------------------------
+    page.get_by_role("button", name="✎ Edit Photo").click()
+    expect(page.get_by_label("Fix faded colours")).to_be_checked()
+    expect(page.get_by_role("button", name="Save as New Version")).to_be_disabled()  # nothing changed yet
+    page.get_by_role("button", name="Cancel").click()
+
+    # --- Auto straighten on the crooked scan ------------------------------------
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_be_hidden()
+    page.locator('.tile[title="zz_crooked.jpg"]').click()
+    page.get_by_role("button", name="✎ Edit Photo").click()
+    page.get_by_role("button", name="Straighten Automatically").click()
+    expect(page.get_by_text("Turned")).to_be_visible(timeout=15_000)
+    angle = float(page.get_by_label("Tilt").input_value())
+    assert 3.4 <= abs(angle) <= 4.6, angle
+    page.wait_for_timeout(600)
+    shot("08-straightened")
+    page.get_by_role("button", name="Cancel").click()  # discards: confirm() auto-accepted
+    page.keyboard.press("Escape")
+
+    # --- Bulk edit, search, undo -------------------------------------------------
+    page.get_by_role("button", name="Select Photos").click()
+    tiles = page.locator(".tile")
+    tiles.nth(1).click()
+    tiles.nth(3).click(modifiers=["Shift"])
+    expect(page.get_by_text("3 selected")).to_be_visible()
+    page.get_by_role("button", name="Edit Selected…").click()
+    page.get_by_label("Set the date to").fill("1940s")
+    bulk_people = page.get_by_role("combobox", name="People to add")
+    bulk_people.fill("Grandpa Joe")
+    bulk_people.press("Enter")
+    page.get_by_role("button", name="Apply to 3 Photos").click()
+    expect(page.get_by_text("Updated 3 photos.")).to_be_visible()
+    page.get_by_label("Search photos").fill("grandpa")
+    expect(page.get_by_text("Showing 4 of 25 photos")).to_be_visible()
+    shot("09-search")
+    page.get_by_role("button", name="Clear Search").first.click()
+    page.locator(".btn.undo").click()
+    expect(page.get_by_text("Undone: date and people on 3 photos")).to_be_visible()
+    shot("10-undone")
+
+
+def main() -> int:
+    shots = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.gettempdir()) / "photo-archive-tour"
+    if shots.exists():
+        shutil.rmtree(shots)
+    shots.mkdir(parents=True)
+    work = Path(tempfile.mkdtemp(prefix="photo-archive-tour-"))
+    data, scans = work / "data", work / "scans"
+    data.mkdir()
+    make_scans(scans)
+
+    env = dict(
+        os.environ,
+        PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"),
+        PHOTO_ARCHIVE_DEFAULT_ROOT=str(work / "default-location"),  # never the real default
+    )
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],
+        cwd=BACKEND, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    errors: list[str] = []
+    try:
+        wait_for_server()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel="msedge", headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+            try:
+                tour(page, data, scans, shots)
+            except Exception:
+                page.screenshot(path=shots / "FAILED.png")
+                raise
+            finally:
+                browser.close()
+    finally:
+        server.terminate()
+        server.wait(10)
+        shutil.rmtree(work, onexc=lambda f, path, e: (os.chmod(path, stat.S_IWRITE), f(path)))
+    if errors:
+        print("Browser errors:", *errors, sep="\n  ")
+        return 1
+    print(f"UI tour passed. Screenshots: {shots}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

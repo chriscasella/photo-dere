@@ -404,6 +404,7 @@ export default function Library({ info }: Props) {
           onClose={closeViewer}
           onSaved={onSaved}
           onUndo={undo}
+          onVersionsChanged={reloadPhotos}
         />
       )}
     </div>

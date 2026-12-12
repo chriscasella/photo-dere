@@ -13,6 +13,7 @@ from PIL import Image
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_ARCHIVE_DATA_DIR", str(tmp_path / "appdata"))
+    monkeypatch.setenv("PHOTO_ARCHIVE_DEFAULT_ROOT", str(tmp_path / "default-location"))
 
 
 @pytest.fixture

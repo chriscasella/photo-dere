@@ -86,7 +86,11 @@ def looks_cloud_synced(path: str | Path) -> bool:
 def default_archive_root() -> Path:
     """Suggested archive location: Pictures\\Family Archive, unless Pictures is
     cloud-synced (OneDrive offloading would break a local vault), in which case
-    the user's home folder is used."""
+    the user's home folder is used. PHOTO_ARCHIVE_DEFAULT_ROOT overrides it
+    (tests and UI tours use this so they can never touch a real location)."""
+    override = os.environ.get("PHOTO_ARCHIVE_DEFAULT_ROOT")
+    if override:
+        return Path(override)
     pictures = _known_folder(FOLDERID_PICTURES) or Path.home() / "Pictures"
     if looks_cloud_synced(pictures):
         return Path.home() / "Family Archive"

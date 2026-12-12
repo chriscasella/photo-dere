@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -567,7 +567,14 @@ def photo_versions(photo_id: int):
 
 @app.get("/api/photos/{photo_id}/versions/{version_id}/thumb")
 def version_thumb(photo_id: int, version_id: int):
-    return _display_file(photo_id, "thumb", version_id)
+    try:
+        return _display_file(photo_id, "thumb", version_id)
+    except HTTPException as e:
+        # A notification can still show a version that was discarded since: show the photo instead.
+        if e.status_code != 404 or version_id == 0:
+            raise
+        _photo_row(require_archive(), photo_id)  # a photo that's gone entirely is still a 404
+        return RedirectResponse(f"/api/photos/{photo_id}/thumb", status_code=307, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/photos/{photo_id}/versions/{version_id}/preview")

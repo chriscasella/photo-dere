@@ -1,3 +1,5 @@
+import type { FeatureCollection } from "geojson";
+
 export interface ArchiveInfo {
   root: string;
   photo_count: number;
@@ -48,6 +50,9 @@ export interface PhotoSummary {
   v: string;
   title: string;
   date: string;
+  year: number | null; // when it was taken (start of the date range)
+  added: string; // day it was added to the archive, YYYY-MM-DD
+  place: string;
   w: number | null;
   h: number | null;
   filename: string;
@@ -55,12 +60,21 @@ export interface PhotoSummary {
 
 export type SortOrder = "imported" | "imported_desc" | "date";
 
+export type PlacePrecision = "exact" | "town" | "region";
+
+export interface MapPoint {
+  lat: number;
+  lon: number;
+  precision: PlacePrecision;
+}
+
 export interface PhotoDetail {
   id: number;
   v: string;
   title: string;
   description: string;
   location: string;
+  place: MapPoint | null;
   date_text: string;
   date_description: string;
   date_source: string;
@@ -76,7 +90,7 @@ export interface PhotoDetail {
 
 export type PhotoUpdate = Partial<
   Pick<PhotoDetail, "title" | "description" | "location" | "date_text" | "date_source" | "needs_info" | "people" | "tags">
->;
+> & { place?: MapPoint | Record<string, never> }; // {} takes it off the map
 
 export interface BulkEdit {
   ids: number[];
@@ -87,17 +101,22 @@ export interface BulkEdit {
   remove_tags?: string[];
 }
 
-export interface Facets {
-  people: { id: number; name: string; count: number }[];
-  tags: { id: number; name: string; count: number }[];
-  places: { name: string; count: number }[];
-  decades: { decade: number; count: number }[];
-  total: number;
-  trashed: number;
-  missing: { date: number; story: number; flagged: number; people: number };
+export interface Cover {
+  id: number;
+  v: string;
 }
 
-export type Missing = "" | "date" | "story" | "people" | "flagged";
+export interface Facets {
+  people: { id: number; name: string; count: number; cover: Cover | null }[];
+  tags: { id: number; name: string; count: number }[];
+  places: { name: string; count: number }[];
+  decades: { decade: number; count: number; cover: Cover | null }[];
+  total: number;
+  trashed: number;
+  missing: { date: number; story: number; flagged: number; people: number; place: number };
+}
+
+export type Missing = "" | "date" | "story" | "people" | "flagged" | "place";
 
 export interface Filters {
   q: string;
@@ -188,7 +207,54 @@ export const api = {
     request<{ undone: string; photo_ids: number[]; last: LastChange | null }>("POST", "/api/history/undo"),
 };
 
-export const thumbUrl = (p: PhotoSummary) => `/api/photos/${p.id}/thumb?v=${p.v}`;
+export const thumbUrl = (p: { id: number; v: string }) => `/api/photos/${p.id}/thumb?v=${p.v}`;
+
+// --- Places and the map ------------------------------------------------------------
+
+export interface PlaceResult extends MapPoint {
+  id: number;
+  name: string;
+  label: string; // "Lakewood, Ohio, United States"
+  region: string;
+  country: string;
+  kind: "town" | "region" | "country";
+  bbox?: [number, number, number, number]; // west, south, east, north
+}
+
+export interface MapPhoto extends MapPoint {
+  id: number;
+  v: string;
+  title: string;
+  date: string;
+  year: number | null;
+  place: string;
+}
+
+export interface MapLabel {
+  name: string;
+  lat: number;
+  lon: number;
+  population: number;
+}
+
+function filterParams(f: Filters) {
+  const params = new URLSearchParams(photoQuery("imported", f));
+  params.delete("sort");
+  params.delete("missing");
+  return params.toString();
+}
+
+export const mapApi = {
+  search: (q: string) => request<{ places: PlaceResult[] }>("GET", `/api/places/search?q=${encodeURIComponent(q)}`),
+  photos: (filters: Filters = NO_FILTERS) =>
+    request<{ photos: MapPhoto[]; unplaced: number; credit: string }>("GET", `/api/map/photos?${filterParams(filters)}`),
+  labels: (west: number, south: number, east: number, north: number, zoom: number) =>
+    request<{ labels: MapLabel[] }>(
+      "GET",
+      `/api/map/labels?${new URLSearchParams({ west: String(west), south: String(south), east: String(east), north: String(north), zoom: String(zoom) })}`,
+    ),
+  layer: (name: string) => request<FeatureCollection>("GET", `/api/map/layers/${name}`),
+};
 export const previewUrl = (p: PhotoSummary) => `/api/photos/${p.id}/preview?v=${p.v}`;
 
 export const isActive = (job: Job) => job.status === "queued" || job.status === "running";
@@ -225,7 +291,7 @@ export interface Version {
   height: number | null;
   is_ai: boolean;
   model: string | null;
-  params: (EditParams & ColorizeParams) | null;
+  params: (EditParams & ColorizeParams & { task?: string; prompt?: string }) | null;
   base: number | null;
   created_at: string;
   shown: boolean;
@@ -244,6 +310,7 @@ export interface AiModel {
 }
 
 export type AiTask = "colorize" | "restore" | "restore_color" | "enhance" | "cleanup";
+export type AiJobTask = AiTask | "custom"; // custom: Ask AI, a change in the person's own words
 export type ColorizeMode = "faithful" | "repaint";
 
 export interface AiTools {
@@ -359,8 +426,8 @@ export const aiApi = {
     request<{ monochrome: boolean }>("GET", `/api/photos/${photoId}/colorize-check?base=${base}`),
   colorize: (photoId: number, base: number, model: string, strength: number) =>
     request<{ job_id: number }>("POST", `/api/photos/${photoId}/colorize`, { base, model, strength }),
-  edit: (photoId: number, base: number, task: AiTask, mode?: ColorizeMode) =>
-    request<{ job_id: number }>("POST", `/api/photos/${photoId}/ai-edit`, { base, task, mode: mode ?? "" }),
+  edit: (photoId: number, base: number, task: AiJobTask, mode?: ColorizeMode, prompt?: string) =>
+    request<{ job_id: number }>("POST", `/api/photos/${photoId}/ai-edit`, { base, task, mode: mode ?? "", prompt: prompt ?? "" }),
 };
 
 export const versionApi = {

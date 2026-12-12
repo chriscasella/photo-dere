@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { CalendarDays, Check } from "lucide-react";
 import { api, type Facets, type PhotoDetail, type PhotoUpdate } from "../api";
 import DateField from "./DateField";
+import PlaceField from "./PlaceField";
 import TagInput from "./TagInput";
 
 interface Props {
   photoId: number;
+  position: string; // "Photo 3 of 25"
   facets: Facets | null;
   reloadKey: number;
   onSaved: (detail: PhotoDetail) => void;
 }
 
-type TextField = "title" | "description" | "location" | "date_text" | "date_source";
-const TEXT_FIELDS: TextField[] = ["title", "description", "location", "date_text", "date_source"];
+type TextField = "title" | "description" | "date_text" | "date_source";
+const TEXT_FIELDS: TextField[] = ["title", "description", "date_text", "date_source"];
 
-/** Photo details form. Text fields save when you leave them (or move to
- *  another photo); people, tags and the checkbox save immediately. */
-export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Props) {
+/** The photo's details, laid out like a caption. Text saves when you leave the
+ *  box (or move to another photo); everything else saves at once. */
+export default function DetailsPanel({ photoId, position, facets, reloadKey, onSaved }: Props) {
   const [saved, setSaved] = useState<PhotoDetail | null>(null);
   const [form, setForm] = useState<PhotoDetail | null>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -27,7 +30,7 @@ export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Pr
   formRef.current = form;
   savedRef.current = saved;
   onSavedRef.current = onSaved;
-  const ids = { title: useId(), date: useId(), source: useId(), place: useId(), story: useId(), places: useId() };
+  const ids = { title: useId(), date: useId(), source: useId(), story: useId() };
 
   // Saves run strictly one after another, so a quick second edit can never
   // be overwritten by a slower first one.
@@ -49,8 +52,9 @@ export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Pr
           if (!f || f.id !== id) return f;
           const next = { ...f };
           for (const key of Object.keys(changes) as (keyof PhotoUpdate)[]) {
-            if (JSON.stringify(f[key]) === JSON.stringify(changes[key])) {
-              (next as Record<string, unknown>)[key] = detail[key];
+            const sent = changes[key];
+            if (key === "place" || JSON.stringify(f[key as keyof PhotoDetail]) === JSON.stringify(sent)) {
+              (next as Record<string, unknown>)[key] = detail[key as keyof PhotoDetail];
             }
           }
           next.date_description = detail.date_description;
@@ -100,7 +104,11 @@ export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Pr
   }, [photoId, reloadKey, flush]);
 
   if (!form) {
-    return <aside className="details">{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</aside>;
+    return (
+      <aside className="details" aria-label="Photo details">
+        {error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}
+      </aside>
+    );
   }
 
   const set = <K extends keyof PhotoDetail>(key: K, value: PhotoDetail[K]) =>
@@ -111,94 +119,107 @@ export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Pr
 
   return (
     <aside className="details" aria-label="Photo details">
-      <div className="details-status" aria-live="polite">
-        {status === "saving" && <span className="muted">Saving…</span>}
-        {status === "saved" && <span className="ok">✓ Saved</span>}
-        {status === "error" && error && <span className="bad">{error}</span>}
+      <div>
+        <div className="status" aria-live="polite">
+          {status === "saving" && <span>Saving…</span>}
+          {status === "saved" && <span className="ok"><Check size={14} strokeWidth={3} aria-hidden="true" /> Saved</span>}
+          {status === "error" && error && <span className="bad">{error}</span>}
+          {status !== "error" && <span>{status !== "idle" ? "· " : ""}{position}</span>}
+        </div>
+        <label className="visually-hidden" htmlFor={ids.title}>Title</label>
+        <input
+          id={ids.title}
+          className="title-input"
+          type="text"
+          value={form.title}
+          placeholder="Add a title"
+          onChange={(e) => set("title", e.target.value)}
+          onBlur={flush}
+          onKeyDown={enterCommits}
+        />
       </div>
 
-      <label className="field" htmlFor={ids.title}>Title</label>
-      <input
-        id={ids.title}
-        type="text"
-        value={form.title}
-        placeholder="e.g. Grandpa's first car"
-        onChange={(e) => set("title", e.target.value)}
-        onBlur={flush}
-        onKeyDown={enterCommits}
-      />
+      <section>
+        <h3><label htmlFor={ids.date}>When</label></h3>
+        <div className="row-field">
+          <CalendarDays size={20} aria-hidden="true" />
+          <div>
+            <DateField
+              id={ids.date}
+              value={form.date_text}
+              onChange={(v) => {
+                set("date_text", v);
+                setDateError(null);
+              }}
+              onCommit={flush}
+              error={dateError}
+            />
+            <label className="visually-hidden" htmlFor={ids.source}>How do you know the date?</label>
+            <input
+              id={ids.source}
+              type="text"
+              value={form.date_source}
+              placeholder="How do you know? e.g. written on the back"
+              onChange={(e) => set("date_source", e.target.value)}
+              onBlur={flush}
+              onKeyDown={enterCommits}
+              style={{ fontSize: "0.9rem", minHeight: 38 }}
+            />
+          </div>
+        </div>
+      </section>
 
-      <label className="field" htmlFor={ids.date}>When was it taken?</label>
-      <DateField
-        id={ids.date}
-        value={form.date_text}
-        onChange={(v) => {
-          set("date_text", v);
-          setDateError(null);
-        }}
-        onCommit={flush}
-        error={dateError}
-      />
+      <section>
+        <h3>Where</h3>
+        <PlaceField
+          location={form.location}
+          place={form.place}
+          onSave={(changes) => {
+            setForm((f) => (f ? { ...f, ...(changes.location !== undefined ? { location: changes.location } : {}) } : f));
+            void save(form.id, changes);
+          }}
+        />
+      </section>
 
-      <label className="field sub" htmlFor={ids.source}>How do you know the date? (optional)</label>
-      <input
-        id={ids.source}
-        type="text"
-        value={form.date_source}
-        placeholder="e.g. written on the back, Aunt Mary remembers"
-        onChange={(e) => set("date_source", e.target.value)}
-        onBlur={flush}
-        onKeyDown={enterCommits}
-      />
+      <section>
+        <h3>People</h3>
+        <TagInput
+          label="People in this photo"
+          values={form.people}
+          suggestions={facets?.people.map((p) => p.name) ?? []}
+          placeholder="Add a person"
+          onChange={(people) => {
+            set("people", people);
+            void save(form.id, { people });
+          }}
+        />
+      </section>
 
-      <label className="field" htmlFor={ids.place}>Where?</label>
-      <input
-        id={ids.place}
-        type="text"
-        value={form.location}
-        list={ids.places}
-        placeholder="e.g. The lake house, Cleveland"
-        onChange={(e) => set("location", e.target.value)}
-        onBlur={flush}
-        onKeyDown={enterCommits}
-      />
-      <datalist id={ids.places}>
-        {facets?.places.map((p) => <option key={p.name} value={p.name} />)}
-      </datalist>
+      <section>
+        <h3><label htmlFor={ids.story}>The story</label></h3>
+        <textarea
+          id={ids.story}
+          rows={3}
+          value={form.description}
+          placeholder="What's happening here? Who took it? Any memories it brings back…"
+          onChange={(e) => set("description", e.target.value)}
+          onBlur={flush}
+        />
+      </section>
 
-      <span className="field">Who's in this photo?</span>
-      <TagInput
-        label="People in this photo"
-        values={form.people}
-        suggestions={facets?.people.map((p) => p.name) ?? []}
-        placeholder="Type a name, then press Enter"
-        onChange={(people) => {
-          set("people", people);
-          void save(form.id, { people });
-        }}
-      />
-
-      <label className="field" htmlFor={ids.story}>The story</label>
-      <textarea
-        id={ids.story}
-        rows={7}
-        value={form.description}
-        placeholder="What's happening here? Who took it? Any memories it brings back…"
-        onChange={(e) => set("description", e.target.value)}
-        onBlur={flush}
-      />
-
-      <span className="field">Tags</span>
-      <TagInput
-        label="Tags"
-        values={form.tags}
-        suggestions={facets?.tags.map((t) => t.name) ?? []}
-        placeholder="e.g. wedding, Christmas, the farm"
-        onChange={(tags) => {
-          set("tags", tags);
-          void save(form.id, { tags });
-        }}
-      />
+      <section>
+        <h3>Tags</h3>
+        <TagInput
+          label="Tags"
+          values={form.tags}
+          suggestions={facets?.tags.map((t) => t.name) ?? []}
+          placeholder="e.g. wedding, Christmas, the farm"
+          onChange={(tags) => {
+            set("tags", tags);
+            void save(form.id, { tags });
+          }}
+        />
+      </section>
 
       <label className="check">
         <input
@@ -209,11 +230,11 @@ export default function DetailsPanel({ photoId, facets, reloadKey, onSaved }: Pr
             void save(form.id, { needs_info: e.target.checked });
           }}
         />
-        <span>Needs more info — ask family about this one</span>
+        <span>Needs more info: ask family about this one</span>
       </label>
 
       <details className="file-info">
-        <summary>File information</summary>
+        <summary>File details</summary>
         <dl>
           <dt>Original file name</dt>
           <dd>{form.original_filename}</dd>

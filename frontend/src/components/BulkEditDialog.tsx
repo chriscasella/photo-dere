@@ -1,24 +1,39 @@
-import { useEffect, useId, useState } from "react";
-import type { BulkEdit, Facets } from "../api";
+import { useEffect, useId, useRef, useState } from "react";
+import type { BulkEdit, Facets, MapPoint } from "../api";
 import DateField from "./DateField";
+import PlaceSearch, { placeName } from "./PlaceSearch";
 import TagInput from "./TagInput";
+
+export type BulkFocus = "people" | "tags" | "date" | "place" | "all";
 
 interface Props {
   count: number;
   facets: Facets | null;
+  focus: BulkFocus; // one change from the selection bar, or everything
   onApply: (edit: Omit<BulkEdit, "ids">) => Promise<void>;
   onClose: () => void;
 }
 
-export default function BulkEditDialog({ count, facets, onApply, onClose }: Props) {
+const TITLES: Record<BulkFocus, string> = {
+  people: "Add people to",
+  tags: "Add tags to",
+  date: "Set the date of",
+  place: "Set the place of",
+  all: "Edit",
+};
+
+export default function BulkEditDialog({ count, facets, focus, onApply, onClose }: Props) {
   const [dateText, setDateText] = useState("");
   const [location, setLocation] = useState("");
+  const [place, setPlace] = useState<MapPoint | null>(null);
   const [people, setPeople] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [needs, setNeeds] = useState<"keep" | "set" | "clear">("keep");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ids = { date: useId(), place: useId(), places: useId(), needs: useId() };
+  const ids = { date: useId(), needs: useId() };
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const shows = (f: BulkFocus) => focus === "all" || focus === f;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
@@ -26,7 +41,12 @@ export default function BulkEditDialog({ count, facets, onApply, onClose }: Prop
     return () => window.removeEventListener("keydown", onKey);
   }, [busy, onClose]);
 
+  useEffect(() => {
+    bodyRef.current?.querySelector<HTMLInputElement>("input, select")?.focus();
+  }, []);
+
   const nothing = !dateText.trim() && !location.trim() && !people.length && !tags.length && needs === "keep";
+  const photos = `${count.toLocaleString()} ${count === 1 ? "photo" : "photos"}`;
 
   async function apply() {
     setBusy(true);
@@ -35,7 +55,8 @@ export default function BulkEditDialog({ count, facets, onApply, onClose }: Prop
       await onApply({
         set: {
           ...(dateText.trim() ? { date_text: dateText } : {}),
-          ...(location.trim() ? { location } : {}),
+          ...(location.trim() ? { location: location.trim() } : {}),
+          ...(location.trim() && place ? { place } : {}),
           ...(needs !== "keep" ? { needs_info: needs === "set" } : {}),
         },
         add_people: people,
@@ -50,56 +71,80 @@ export default function BulkEditDialog({ count, facets, onApply, onClose }: Prop
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-title">
-        <h2 id="bulk-title">Edit {count.toLocaleString()} {count === 1 ? "photo" : "photos"} at once</h2>
-        <p className="muted">Fill in only what you want to change. Empty boxes leave the photos as they are.</p>
+        <h2 id="bulk-title">{TITLES[focus]} {photos}</h2>
+        {focus === "all" && <p className="muted">Fill in only what you want to change. Empty boxes leave the photos as they are.</p>}
 
-        <label className="field" htmlFor={ids.date}>Set the date to</label>
-        <DateField id={ids.date} value={dateText} onChange={setDateText} />
+        <div ref={bodyRef}>
+          {shows("people") && (
+            <>
+              <span className="field">People in {count === 1 ? "this photo" : "all of them"}</span>
+              <TagInput
+                label="People to add"
+                values={people}
+                onChange={setPeople}
+                suggestions={facets?.people.map((p) => p.name) ?? []}
+                placeholder="Type a name, then press Enter"
+              />
+            </>
+          )}
 
-        <label className="field" htmlFor={ids.place}>Set the place to</label>
-        <input
-          id={ids.place}
-          type="text"
-          value={location}
-          list={ids.places}
-          placeholder="e.g. The lake house"
-          onChange={(e) => setLocation(e.target.value)}
-        />
-        <datalist id={ids.places}>
-          {facets?.places.map((p) => <option key={p.name} value={p.name} />)}
-        </datalist>
+          {shows("tags") && (
+            <>
+              <span className="field">Tags to add</span>
+              <TagInput
+                label="Tags to add"
+                values={tags}
+                onChange={setTags}
+                suggestions={facets?.tags.map((t) => t.name) ?? []}
+                placeholder="e.g. wedding"
+              />
+            </>
+          )}
 
-        <span className="field">Add these people</span>
-        <TagInput
-          label="People to add"
-          values={people}
-          onChange={setPeople}
-          suggestions={facets?.people.map((p) => p.name) ?? []}
-          placeholder="Type a name, then press Enter"
-        />
+          {shows("date") && (
+            <>
+              <label className="field" htmlFor={ids.date}>When were they taken?</label>
+              <DateField id={ids.date} value={dateText} onChange={setDateText} />
+            </>
+          )}
 
-        <span className="field">Add these tags</span>
-        <TagInput
-          label="Tags to add"
-          values={tags}
-          onChange={setTags}
-          suggestions={facets?.tags.map((t) => t.name) ?? []}
-          placeholder="e.g. wedding"
-        />
+          {shows("place") && (
+            <div className="bulk-place">
+              <PlaceSearch
+                label="Where were they taken?"
+                value={location}
+                placeholder="Search for a town, state or country"
+                onChange={(text) => { setLocation(text); setPlace(null); }}
+                onPick={(p) => { setLocation(placeName(p)); setPlace({ lat: p.lat, lon: p.lon, precision: p.precision }); }}
+              />
+              <p className="field-hint muted">
+                {place
+                  ? "They'll be shown at this place on the map."
+                  : location.trim()
+                    ? "Pick a place from the list to put them on the map, or keep your own words."
+                    : "Choose a place from the list to put them on the map."}
+              </p>
+            </div>
+          )}
 
-        <label className="field" htmlFor={ids.needs}>“Needs more info” mark</label>
-        <select id={ids.needs} value={needs} onChange={(e) => setNeeds(e.target.value as typeof needs)}>
-          <option value="keep">Leave as it is</option>
-          <option value="set">Mark all as needing more info</option>
-          <option value="clear">Remove the mark from all</option>
-        </select>
+          {focus === "all" && (
+            <>
+              <label className="field" htmlFor={ids.needs}>“Needs more info” mark</label>
+              <select id={ids.needs} value={needs} onChange={(e) => setNeeds(e.target.value as typeof needs)}>
+                <option value="keep">Leave as it is</option>
+                <option value="set">Mark all as needing more info</option>
+                <option value="clear">Remove the mark from all</option>
+              </select>
+            </>
+          )}
+        </div>
 
         {error && <p className="error">{error}</p>}
 
         <div className="actions end">
           <button className="btn" disabled={busy} onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy || nothing} onClick={apply}>
-            {busy ? "Saving…" : `Apply to ${count.toLocaleString()} ${count === 1 ? "Photo" : "Photos"}`}
+            {busy ? "Saving…" : `Apply to ${photos}`}
           </button>
         </div>
       </div>

@@ -1,31 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft, ChevronLeft, ChevronRight, Ellipsis, PanelRightClose, PanelRightOpen, Palette, Pencil, Sparkles, Undo2, Wand2,
+} from "lucide-react";
+import {
   NO_EDITS,
   renderUrl,
   sameEdits,
   aiApi,
+  thumbUrl,
   type AiStatus,
-  type AiTask,
-  type ColorizeMode,
   versionApi,
   versionPreviewUrl,
-  versionThumbUrl,
   waitForJob,
+  type EditParams,
   type Facets,
   type LastChange,
   type PhotoDetail,
   type PhotoSummary,
   type Version,
 } from "../api";
-import AiToolsDialog from "./AiToolsDialog";
-import ColorizeDialog from "./ColorizeDialog";
+import type { AiRequest } from "./AiPanels";
 import CompareView from "./CompareView";
 import DetailsPanel from "./DetailsPanel";
-import Editor from "./Editor";
+import Editor, { type Tool } from "./Editor";
+import MenuButton, { type MenuItem } from "./MenuButton";
 
 interface Props {
   photos: PhotoSummary[];
   index: number;
+  backLabel: string; // where the back button returns to, e.g. "All photos" or "Map"
   facets: Facets | null;
   reloadKey: number;
   lastChange: LastChange | null;
@@ -67,21 +70,31 @@ function compareSources(photoId: number, current: Version | undefined, before: V
   return { ...plain, slider: Math.abs(ratio(current) - ratio(before)) < 0.005 };
 }
 
+interface Editing {
+  tool: Tool;
+  base: number;
+  initial: EditParams;
+}
+
+const FILMSTRIP = 7; // thumbnails either side of the current photo
+
 export default function Viewer(props: Props) {
   const { photos, index, onIndexChange, onClose, onVersionsChanged } = props;
   const photo = photos[index];
+  const title = photo.title || photo.filename;
   const hasPrev = index > 0;
   const hasNext = index < photos.length - 1;
   const [showDetails, setShowDetails] = useState(() => localStorage.getItem("showDetails") !== "0");
   const [versions, setVersions] = useState<Version[]>([]);
   const [viewing, setViewing] = useState<number | null>(null);
   const [comparing, setComparing] = useState(false);
-  const [editing, setEditing] = useState<{ base: number; initial: Version["params"] } | null>(null);
-  const [saving, setSaving] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [working, setWorking] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
   const [ai, setAi] = useState<AiStatus | null>(null);
-  const [colorizing, setColorizing] = useState<{ base: number; model?: string; strength?: number } | null>(null);
-  const [aiToolsOpen, setAiToolsOpen] = useState(false);
+  // An AI result that's just been made: keep it, try again or discard it.
+  const [fresh, setFresh] = useState<{ versionId: number; request: AiRequest } | null>(null);
+  const [prompt, setPrompt] = useState("");
 
   useEffect(() => {
     aiApi.status().then(setAi, () => setAi(null));
@@ -106,6 +119,8 @@ export default function Viewer(props: Props) {
     setViewing(null);
     setComparing(false);
     setMessage(null);
+    setFresh(null);
+    setPrompt("");
     loadVersions().catch(() => setViewing(0));
   }, [loadVersions]);
 
@@ -123,10 +138,14 @@ export default function Viewer(props: Props) {
   const before = versions.find((v) => v.id === (current?.base ?? 0)) ?? versions.find((v) => v.id === 0);
   const beforeLabel = before && before.id !== 0 ? `Before (${before.label})` : "Original scan";
   const comparison = compareSources(photo.id, current, before);
+  // Restore and color start from the photo itself, never from another AI result.
+  const aiBase = current ? (current.is_ai ? current.base ?? 0 : current.id) : 0;
+  const busy = !!working;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editing || saving || colorizing || aiToolsOpen) return; // the editor and dialogs handle their own keys
+      if (editing || working) return; // the editor handles its own keys
+      if (document.querySelector(".modal")) return;
       if (e.key === "Escape") {
         if (isTyping(e.target)) (e.target as HTMLElement).blur();
         else if (comparing) setComparing(false);
@@ -139,7 +158,7 @@ export default function Viewer(props: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, saving, comparing, colorizing, aiToolsOpen]);
+  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, working, comparing]);
 
   // Warm the cache for the neighbours so paging feels instant.
   useEffect(() => {
@@ -148,101 +167,113 @@ export default function Viewer(props: Props) {
     }
   }, [photos, index]);
 
-  function startEditing() {
+  function openEditor(tool: Tool) {
     if (!current) return;
     // Refining an earlier edit starts from its settings on the same base, so
     // the photo is only ever processed once from the best source.
     if (current.kind === "edit" && current.params) {
-      setEditing({ base: current.base ?? 0, initial: current.params });
+      setEditing({ tool, base: current.base ?? 0, initial: current.params });
     } else {
-      setEditing({ base: current.id, initial: NO_EDITS });
+      setEditing({ tool, base: current.id, initial: NO_EDITS });
     }
   }
 
-  async function saveEdit(params: NonNullable<Version["params"]>) {
+  /** Wait for a job that makes a new version, then show it. */
+  async function follow(jobId: number, start: string, what: string, afterwards: (versionId: number) => void) {
+    setMessage(null);
+    setFresh(null);
+    setWorking(start);
+    try {
+      const job = await waitForJob(jobId, (j) => j.message && setWorking(j.message));
+      if (job.status === "done" && job.result?.version_id) {
+        await loadVersions(job.result.version_id);
+        onVersionsChanged();
+        afterwards(job.result.version_id);
+      } else if (job.status === "cancelled") {
+        setMessage({ text: `${what} was stopped.` });
+      } else {
+        setMessage({ text: `${what} didn't work: ${job.error ?? "unknown problem"}`, bad: true });
+      }
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function saveEdit(params: EditParams) {
     if (!editing) return;
     const { job_id } = await versionApi.saveEdit(photo.id, editing.base, params);
     setEditing(null);
-    setSaving("Saving your edited photo…");
+    await follow(job_id, "Saving your edited photo…", "Saving", () =>
+      setMessage({ text: "Saved as a new version and shown in the album. Your original scan is unchanged." }),
+    );
+  }
+
+  async function runAi(request: AiRequest) {
+    const { job_id } = await aiApi.edit(photo.id, request.base, request.task, request.mode, request.prompt);
+    setEditing(null);
+    await follow(job_id, "Starting the AI…", "The AI", (versionId) => {
+      setComparing(true);
+      setFresh({ versionId, request });
+    });
+  }
+
+  async function quickColor(base: number, model: string, strength: number) {
+    const { job_id } = await aiApi.colorize(photo.id, base, model, strength);
+    setEditing(null);
+    await follow(job_id, "Adding color…", "Adding color", (versionId) => {
+      setComparing(true);
+      setFresh({ versionId, request: { base, task: "colorize" } });
+    });
+  }
+
+  async function submitPrompt(e: React.FormEvent) {
+    e.preventDefault();
+    const text = prompt.trim();
+    if (!text || viewing === null || busy) return;
     try {
-      const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
-      if (job.status === "done" && job.result?.version_id) {
-        await loadVersions(job.result.version_id);
-        setMessage("Saved as a new version and shown in the album. Your original scan is unchanged.");
-        onVersionsChanged();
-      } else {
-        setMessage(`The edit couldn't be saved: ${job.error ?? "unknown problem"}`);
-      }
-    } finally {
-      setSaving(null);
+      await runAi({ base: viewing, task: "custom", prompt: text });
+      setPrompt("");
+    } catch (err) {
+      setMessage({ text: (err as Error).message, bad: true });
     }
   }
 
-  function startColorizing() {
-    if (!current) return;
-    // Trying another style starts again from the same photo, never from AI colors.
-    if (current.kind === "colorize") {
-      setColorizing({ base: current.base ?? 0, model: current.params?.model, strength: current.params?.strength });
-    } else {
-      setColorizing({ base: current.id });
-    }
+  async function keepFresh() {
+    if (!fresh) return;
+    await showInAlbum(fresh.versionId);
+    setFresh(null);
+    setComparing(false);
   }
 
-  async function runColorize(model: string, strength: number) {
-    if (!colorizing) return;
-    const { job_id } = await aiApi.colorize(photo.id, colorizing.base, model, strength);
-    setColorizing(null);
-    setMessage(null);
-    setSaving("Adding color…");
+  async function discardFresh() {
+    if (!fresh) return;
+    const { versions } = await versionApi.remove(photo.id, fresh.versionId);
+    setVersions(versions);
+    setViewing(versions.find((x) => x.shown)?.id ?? 0);
+    setFresh(null);
+    setComparing(false);
+    setMessage({ text: "The AI result was discarded." });
+    onVersionsChanged();
+  }
+
+  async function tryAgain() {
+    if (!fresh) return;
+    const { request, versionId } = fresh;
+    setFresh(null);
+    setWorking("Starting the AI…");
+    // The old attempt goes away; the new one takes its place.
+    await versionApi.remove(photo.id, versionId).catch(() => undefined);
     try {
-      const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
-      if (job.status === "done" && job.result?.version_id) {
-        await loadVersions(job.result.version_id);
-        setComparing(true);
-        setMessage(
-          "Here's the AI-colored version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.",
-        );
-      } else if (job.status === "cancelled") {
-        setMessage("Colorizing was stopped.");
-      } else {
-        setMessage(`The color couldn't be added: ${job.error ?? "unknown problem"}`);
-      }
-    } finally {
-      setSaving(null);
+      await runAi(request);
+    } catch (err) {
+      setMessage({ text: (err as Error).message, bad: true });
     }
   }
-
-  /** Run one of the big AI tools and show the result beside what it came from. */
-  async function runAiTool(base: number, task: AiTask, mode?: ColorizeMode) {
-    const { job_id } = await aiApi.edit(photo.id, base, task, mode);
-    setColorizing(null);
-    setAiToolsOpen(false);
-    setMessage(null);
-    setSaving("Starting the AI…");
-    try {
-      const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
-      if (job.status === "done" && job.result?.version_id) {
-        await loadVersions(job.result.version_id);
-        setComparing(true);
-        setMessage("Here's the AI version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.");
-        onVersionsChanged();
-      } else if (job.status === "cancelled") {
-        setMessage("The AI tool was stopped.");
-      } else {
-        setMessage(`The AI tool didn't work: ${job.error ?? "unknown problem"}`);
-      }
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  // AI tools start from the photo itself, never from another AI result.
-  const aiBase = current ? (current.is_ai ? current.base ?? 0 : current.id) : 0;
 
   async function showInAlbum(id: number) {
     const { versions } = await versionApi.show(photo.id, id);
     setVersions(versions);
-    setMessage(id === 0 ? "The original scan is now shown in the album." : "This version is now shown in the album.");
+    setMessage({ text: id === 0 ? "The original scan is now shown in the album." : "This version is now shown in the album." });
     onVersionsChanged();
   }
 
@@ -252,153 +283,173 @@ export default function Viewer(props: Props) {
     setVersions(versions);
     setViewing(versions.find((x) => x.shown)?.id ?? 0);
     setComparing(false);
-    setMessage("That version was removed.");
+    setFresh(null);
+    setMessage({ text: "That version was removed." });
     onVersionsChanged();
   }
 
+  const menu: MenuItem[] = [];
+  if (props.lastChange) menu.push({ label: `Undo: ${props.lastChange.summary}`, onSelect: props.onUndo });
+  if (current && !current.shown) {
+    menu.push({ label: current.id === 0 ? "Show the original in the album" : "Show this version in the album", onSelect: () => showInAlbum(current.id) });
+  }
+  if (current && viewing !== 0) {
+    menu.push({ label: comparing ? "Stop comparing" : before && before.id !== 0 ? "Compare with before" : "Compare with the original", onSelect: () => setComparing((c) => !c) });
+    menu.push({ label: "Remove this version", onSelect: () => removeVersion(current) });
+  }
+  menu.push({ label: "Delete photo…", danger: true, separatorBefore: menu.length > 0, disabled: busy, onSelect: () => props.onDelete(photo.id) });
+
   const src = viewing === null ? null : versionPreviewUrl(photo.id, viewing);
+  const strip = photos.slice(Math.max(0, index - FILMSTRIP), index + FILMSTRIP + 1);
+  const stripStart = Math.max(0, index - FILMSTRIP);
+  const canAsk = !!ai?.tools.available;
 
   return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label="Photo viewer">
-      <div className="viewer-top">
-        <div className="viewer-title">
-          <strong>{photo.title || photo.filename}</strong>
-          <span>
-            {photo.date && `${photo.date} · `}Photo {index + 1} of {photos.length.toLocaleString()}
-          </span>
-        </div>
-        <div className="viewer-actions">
+    <div className="viewer" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="viewer-main">
+        <div className="viewer-top">
+          <button className="btn back" onClick={onClose}>
+            <ArrowLeft size={20} aria-hidden="true" /> {props.backLabel}
+          </button>
+          <span className="counter">{index + 1} of {photos.length.toLocaleString()}</span>
+          <span className="spacer" />
           {props.lastChange && (
-            <button className="btn dark undo" onClick={props.onUndo} title={`Undo: ${props.lastChange.summary}`}>
-              ↶ Undo
+            <button className="btn ghost" onClick={props.onUndo} title={`Undo: ${props.lastChange.summary}`}>
+              <Undo2 size={18} aria-hidden="true" /> Undo
             </button>
           )}
-          <button className="btn dark" disabled={!current || !!saving} onClick={startEditing}>
-            ✎ Edit Photo
+          <button className="btn" disabled={!current || busy} onClick={() => openEditor("adjust")}>
+            <Pencil size={18} aria-hidden="true" /> Edit
           </button>
-          {ai && ai.colorize.length > 0 && (
-            <button className="btn dark" disabled={!current || !!saving} onClick={startColorizing}>
-              🎨 Add Color
-            </button>
-          )}
-          <button className="btn dark" disabled={!current || !!saving} onClick={() => setAiToolsOpen(true)}>
-            ✨ Restore
+          <button className="btn" disabled={!current || busy} onClick={() => openEditor("restore")}>
+            <Wand2 size={18} aria-hidden="true" /> Restore
           </button>
-          <button
-            className="btn dark"
-            disabled={!!saving}
-            onClick={() => props.onDelete(photo.id)}
-            title="Move this photo to Recently Deleted. You can put it back later."
-          >
-            🗑 Delete
+          <button className="btn" disabled={!current || busy} onClick={() => openEditor("color")}>
+            <Palette size={18} aria-hidden="true" /> Add color
           </button>
-          <button className="btn dark" onClick={() => setShowDetails((s) => !s)}>
-            {showDetails ? "Hide Details" : "Show Details"}
+          <MenuButton label="More actions" className="btn icon" items={menu}>
+            <Ellipsis size={20} aria-hidden="true" />
+          </MenuButton>
+          <button className="btn icon ghost" onClick={() => setShowDetails((s) => !s)}
+                  aria-pressed={showDetails} aria-label={showDetails ? "Hide details" : "Show details"}
+                  title={showDetails ? "Hide details" : "Show details"}>
+            {showDetails ? <PanelRightClose size={20} aria-hidden="true" /> : <PanelRightOpen size={20} aria-hidden="true" />}
           </button>
-          <button className="btn" onClick={onClose}>Close</button>
         </div>
-      </div>
-      <div className="viewer-body">
-        <div className="viewer-main">
-          <div className="viewer-stage" onClick={(e) => e.target === e.currentTarget && onClose()}>
-            <button className="nav prev" disabled={!hasPrev} onClick={() => onIndexChange(index - 1)} aria-label="Previous photo">‹</button>
-            {comparing && current && viewing !== 0 ? (
-              <CompareView
-                beforeSrc={comparison.beforeSrc}
-                afterSrc={versionPreviewUrl(photo.id, current.id)}
-                sameShape={comparison.slider}
-                beforeLabel={beforeLabel}
-              />
-            ) : (
-              src && <img key={src} src={src} alt={photo.title || photo.filename} />
-            )}
-            <button className="nav next" disabled={!hasNext} onClick={() => onIndexChange(index + 1)} aria-label="Next photo">›</button>
-            {saving && (
-              <div className="stage-overlay" role="status">
-                <div className="spinner" aria-hidden="true" />
-                <p>{saving}</p>
-              </div>
-            )}
-          </div>
 
-          {(versions.length > 1 || message) && (
-            <div className="version-bar">
-              {versions.length > 1 && (
-                <div className="version-strip" role="list" aria-label="Versions of this photo">
-                  {versions.map((v) => (
-                    <button
-                      key={v.id}
-                      role="listitem"
-                      className={`version-chip${v.id === viewing ? " active" : ""}`}
-                      onClick={() => { setViewing(v.id); setComparing(false); }}
-                      aria-current={v.id === viewing}
-                    >
-                      <img src={versionThumbUrl(photo.id, v.id)} alt="" />
-                      <span>
-                        {v.label}
-                        {v.is_ai && <em className="ai-badge">AI</em>}
-                        {v.shown && <small>★ In album</small>}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="version-actions">
-                {message && <span className="version-message">{message}</span>}
-                {current && viewing !== 0 && (
-                  <button className="btn dark" onClick={() => setComparing((c) => !c)}>
-                    {comparing ? "Stop Comparing" : before && before.id !== 0 ? "Compare with Before" : "Compare with Original"}
-                  </button>
-                )}
-                {current && !current.shown && (
-                  <button className="btn dark" onClick={() => showInAlbum(current.id)}>
-                    {current.id === 0 ? "Show the Original in the Album" : "Show This Version in the Album"}
-                  </button>
-                )}
-                {current && viewing !== 0 && (
-                  <button className="btn dark" onClick={() => removeVersion(current)}>Remove This Version</button>
-                )}
-              </div>
+        <div className="viewer-stage" onClick={(e) => e.target === e.currentTarget && onClose()}>
+          <button className="nav-round" disabled={!hasPrev} onClick={() => onIndexChange(index - 1)} aria-label="Previous photo">
+            <ChevronLeft size={26} aria-hidden="true" />
+          </button>
+          {comparing && current && viewing !== 0 ? (
+            <CompareView
+              beforeSrc={comparison.beforeSrc}
+              afterSrc={versionPreviewUrl(photo.id, current.id)}
+              sameShape={comparison.slider}
+              beforeLabel={beforeLabel}
+            />
+          ) : (
+            src && <img key={src} src={src} alt={title} />
+          )}
+          <button className="nav-round" disabled={!hasNext} onClick={() => onIndexChange(index + 1)} aria-label="Next photo">
+            <ChevronRight size={26} aria-hidden="true" />
+          </button>
+          {working && (
+            <div className="stage-overlay" role="status">
+              <div className="spinner" aria-hidden="true" />
+              <p>{working}</p>
             </div>
           )}
         </div>
-        {showDetails && (
-          <DetailsPanel photoId={photo.id} facets={props.facets} reloadKey={props.reloadKey} onSaved={props.onSaved} />
+
+        <div className="viewer-under">
+          {versions.length > 1 && (
+            <div className="version-row">
+              <div className="pill-switch" role="radiogroup" aria-label="Versions of this photo">
+                {versions.map((v) => (
+                  <button key={v.id} role="radio" aria-checked={v.id === viewing}
+                          title={v.shown ? "Shown in the album" : undefined}
+                          onClick={() => { setViewing(v.id); setComparing(false); }}>
+                    {v.shown && <span className="star" aria-label="In album">★</span>}
+                    {v.id === 0 ? "Original" : v.label}
+                    {v.is_ai && <em className="ai-badge">AI</em>}
+                  </button>
+                ))}
+              </div>
+              {current && viewing !== 0 && !fresh && (
+                <button className="btn small ghost" onClick={() => setComparing((c) => !c)} aria-pressed={comparing}>
+                  {comparing ? "Stop comparing" : "Compare"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {fresh && fresh.versionId === viewing ? (
+            <div className="result-bar" role="group" aria-label="New AI result">
+              <span className="muted">Do you like the new version?</span>
+              <button className="btn light" disabled={busy} onClick={keepFresh}>Keep this result</button>
+              <button className="btn" disabled={busy} onClick={tryAgain}>Try again</button>
+              <button className="btn ghost" disabled={busy} onClick={discardFresh}>Discard</button>
+            </div>
+          ) : (
+            message && (
+              <p className={`viewer-message${message.bad ? " bad" : ""}`} role="status">{message.text}</p>
+            )
+          )}
+
+          {canAsk && !fresh && (
+            <>
+              <form className="prompt-bar" onSubmit={submitPrompt}>
+                <Sparkles size={20} aria-hidden="true" />
+                <input
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  maxLength={500}
+                  disabled={busy || viewing === null}
+                  aria-label="Describe a change for the AI to make"
+                  placeholder="Describe a change, like “make the sky a softer blue”"
+                />
+                <button className="btn primary small" disabled={!prompt.trim() || busy}>Make change</button>
+              </form>
+              <p className="prompt-hint">Starts from the version you're looking at. Your original scan stays safe.</p>
+            </>
+          )}
+        </div>
+
+        {photos.length > 1 && (
+          <nav className="filmstrip" aria-label="Nearby photos">
+            {strip.map((p, i) => (
+              <button key={p.id} aria-current={stripStart + i === index} aria-label={`Open ${p.title || p.filename}`}
+                      onClick={() => onIndexChange(stripStart + i)}>
+                <img src={thumbUrl(p)} alt="" loading="lazy" />
+              </button>
+            ))}
+          </nav>
         )}
       </div>
 
-      {colorizing && ai && (
-        <ColorizeDialog
-          photoId={photo.id}
-          base={colorizing.base}
-          models={ai.colorize}
-          device={ai.device}
-          initialModel={colorizing.model}
-          initialStrength={colorizing.strength}
-          onStart={runColorize}
-          tools={ai.tools}
-          onStartBest={(mode) => runAiTool(colorizing.base, "colorize", mode)}
-          onClose={() => setColorizing(null)}
-        />
-      )}
-
-      {aiToolsOpen && (
-        <AiToolsDialog
-          tools={ai?.tools ?? null}
-          onStart={(task) => runAiTool(aiBase, task)}
-          onOpenSettings={() => { setAiToolsOpen(false); props.onOpenSettings(); }}
-          onClose={() => setAiToolsOpen(false)}
-        />
+      {showDetails && (
+        <DetailsPanel photoId={photo.id} position={`Photo ${index + 1} of ${photos.length.toLocaleString()}`}
+                      facets={props.facets} reloadKey={props.reloadKey} onSaved={props.onSaved} />
       )}
 
       {editing && (
         <Editor
           photoId={photo.id}
-          title={photo.title || photo.filename}
+          title={title}
+          tool={editing.tool}
+          versions={versions}
+          viewing={viewing ?? 0}
           base={editing.base}
-          initial={editing.initial ?? NO_EDITS}
+          initial={editing.initial}
+          aiBase={aiBase}
+          colorize={current?.kind === "colorize" ? { model: current.params?.model, strength: current.params?.strength } : undefined}
+          ai={ai}
           onSave={saveEdit}
           onCancel={() => setEditing(null)}
+          onRunAi={runAi}
+          onQuickColor={quickColor}
+          onOpenSettings={() => { setEditing(null); props.onOpenSettings(); }}
         />
       )}
     </div>

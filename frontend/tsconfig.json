@@ -12,7 +12,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": { "leaflet.markercluster": ["./src/types/markercluster.d.ts"] }
   },
   "include": ["src", "vite.config.ts"]
 }

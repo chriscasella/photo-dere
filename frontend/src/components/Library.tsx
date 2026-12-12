@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CalendarDays, Download, FolderPlus, MapPin, Search, Tag, Trash2, Undo2, UserPlus, Users, X,
+} from "lucide-react";
+import {
   api,
   hasFilters,
   isActive,
   NO_FILTERS,
+  thumbUrl,
+  safetyApi,
   type AppStateInfo,
+  type BackupStatus,
   type BulkEdit,
   type Facets,
   type Filters,
@@ -16,15 +22,16 @@ import {
   type SortOrder,
 } from "../api";
 import { pickFiles, pickFolder } from "../native";
+import { parentOf } from "../paths";
 import BackupDialog from "./BackupDialog";
-import BulkEditDialog from "./BulkEditDialog";
+import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
+import MapView from "./MapView";
+import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
+import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
 import SettingsDialog from "./SettingsDialog";
-import { BACKUP_REMINDER_DAYS, daysAgo, safetyApi, type BackupStatus } from "../api";
-import { parentOf } from "../paths";
-import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
-import PhotoGrid from "./PhotoGrid";
+import Sidebar, { type View } from "./Sidebar";
 import Viewer from "./Viewer";
 
 interface Props {
@@ -32,22 +39,39 @@ interface Props {
   onInfoChange: (info: AppStateInfo) => void;
 }
 
-const SIZES = [140, 200, 280, 380];
+const SIZES = [130, 180, 240, 320];
+
+const NEEDS: { missing: Exclude<Missing, "">; label: string; done: string }[] = [
+  { missing: "date", label: "No date", done: "Every photo has a date." },
+  { missing: "people", label: "No one named", done: "Everyone has been named in every photo." },
+  { missing: "place", label: "No place", done: "Every photo has a place." },
+  { missing: "story", label: "No story", done: "Every photo has a story." },
+  { missing: "flagged", label: "Marked “needs info”", done: "No photos are marked as needing more info." },
+];
+
+/** Which photos the viewer pages through: the grid, or a list from the map. */
+interface ViewerState {
+  list: PhotoSummary[] | null; // null: the photos in the grid
+  index: number;
+  back: string;
+}
+
+const plural = (n: number) => `${n.toLocaleString()} ${n === 1 ? "photo" : "photos"}`;
 
 export default function Library({ info }: Props) {
+  const [view, setView] = useState<View>("photos");
   const [photos, setPhotos] = useState<PhotoSummary[] | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [facets, setFacets] = useState<Facets | null>(null);
   const [lastChange, setLastChange] = useState<LastChange | null>(null);
-  const [sort, setSort] = useState<SortOrder>(() => (localStorage.getItem("sort") as SortOrder) || "imported");
+  const [sort, setSort] = useState<SortOrder>(() => (localStorage.getItem("sort") as SortOrder) || "date");
   const [sizeIndex, setSizeIndex] = useState(() => Number(localStorage.getItem("tileSize") ?? 1));
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [search, setSearch] = useState("");
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulk, setBulk] = useState<BulkFocus | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
@@ -68,15 +92,18 @@ export default function Library({ info }: Props) {
   // Ask the viewer to show (and compare) one particular version.
   const [openVersion, setOpenVersion] = useState<{ photoId: number; versionId: number } | null>(null);
   const viewerPhotoId = useRef<number | null>(null);
-  const [trashView, setTrashView] = useState(false);
   const anchor = useRef<number | null>(null);
 
+  const trashView = view === "trash";
+  const gridView = view === "photos" || view === "needs" || view === "trash";
+
   const reloadPhotos = useCallback(() => {
+    if (!gridView) return;
     (trashView ? api.trashedPhotos() : api.photos(sort, filters)).then(
       (r) => setPhotos(r.photos),
       (e: Error) => setError(e.message),
     );
-  }, [sort, filters, trashView]);
+  }, [sort, filters, trashView, gridView]);
 
   const refreshMeta = useCallback(() => {
     api.facets().then(setFacets, () => {});
@@ -98,7 +125,7 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     setSelected(new Set());
     anchor.current = null;
-  }, [filters, sort, trashView]);
+  }, [filters, sort, view]);
 
   useEffect(() => {
     if (!toast) {
@@ -127,7 +154,6 @@ export default function Library({ info }: Props) {
         // refresh whenever a job finishes that we haven't seen finish yet.
         const finished = new Set(jobs.filter((j) => !isActive(j)).map((j) => j.id));
         const justDone = seenFinished.current === null ? [] : jobs.filter((j) => finished.has(j.id) && !seenFinished.current!.has(j.id));
-        const newlyFinished = justDone.length > 0;
         seenFinished.current = finished;
         // Announce what just finished, naming its photo; the viewer already reports on the photo it shows.
         const announce = justDone.filter((j) => !isQuiet(j) && !(j.photo_id && j.photo_id === viewerPhotoId.current));
@@ -138,7 +164,7 @@ export default function Library({ info }: Props) {
           setToastDeleted(null);
           setToastOpen(targetOf(latest));
         }
-        if ((active && now - lastReload.current > 2500) || (!active && wasActive.current) || newlyFinished) {
+        if ((active && now - lastReload.current > 2500) || (!active && wasActive.current) || justDone.length > 0) {
           lastReload.current = now;
           reloadPhotos();
           if (!active) {
@@ -161,13 +187,20 @@ export default function Library({ info }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || viewerIndex !== null || bulkOpen || exportOpen || settingsOpen) return;
-      if (trashView) openTrash(false);
-      else if (selectMode) exitSelect();
+      if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen) return;
+      if (selected.size > 0) clearSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectMode, viewerIndex, bulkOpen, exportOpen, trashView, settingsOpen]);
+  });
+
+  function goTo(next: View, patch: Partial<Filters> = {}) {
+    if (next !== view) setPhotos(null);
+    setViewer(null);
+    setView(next);
+    if (next === "photos") setFilters((f) => ({ ...f, missing: "", ...patch }));
+    else if (next === "needs") setFilters((f) => ({ ...f, missing: f.missing || "date", ...patch }));
+  }
 
   async function startImport(paths: string[] | null) {
     if (!paths) return;
@@ -183,18 +216,13 @@ export default function Library({ info }: Props) {
   const addFolder = async () => startImport(await pickFolder().then((f) => (f ? [f] : null)));
   const addFiles = async () => startImport(await pickFiles());
 
-  function exitSelect() {
-    setSelectMode(false);
+  function clearSelection() {
     setSelected(new Set());
     anchor.current = null;
   }
 
-  function onTileClick(index: number, e: React.MouseEvent) {
+  function toggle(index: number, e: React.MouseEvent) {
     if (!photos) return;
-    if (!selectMode) {
-      setViewerIndex(index);
-      return;
-    }
     const next = new Set(selected);
     if (e.shiftKey && anchor.current !== null) {
       const [a, b] = [Math.min(anchor.current, index), Math.max(anchor.current, index)];
@@ -224,22 +252,23 @@ export default function Library({ info }: Props) {
   async function applyBulk(edit: Omit<BulkEdit, "ids">) {
     const ids = [...selected];
     const { changed } = await api.bulkEdit({ ids, ...edit });
-    setBulkOpen(false);
-    exitSelect();
-    setToast(changed ? `Updated ${changed.toLocaleString()} ${changed === 1 ? "photo" : "photos"}.` : "Nothing needed changing.");
+    setBulk(null);
+    clearSelection();
+    setToast(changed ? `Updated ${plural(changed)}.` : "Nothing needed changing.");
     reloadPhotos();
     refreshMeta();
+    setReloadKey((k) => k + 1);
   }
 
   const onSaved = useCallback(
     (d: PhotoDetail) => {
-      setPhotos((ps) => ps && ps.map((p) => (p.id === d.id ? { ...p, title: d.title, date: d.date_text } : p)));
+      const patch = (p: PhotoSummary) => (p.id === d.id ? { ...p, title: d.title, date: d.date_text, place: d.location } : p);
+      setPhotos((ps) => ps && ps.map(patch));
+      setViewer((v) => (v?.list ? { ...v, list: v.list.map(patch) } : v));
       refreshMeta();
     },
     [refreshMeta],
   );
-
-  const plural = (n: number) => `${n.toLocaleString()} ${n === 1 ? "photo" : "photos"}`;
 
   function notify(text: string, deleted: number[] | null = null) {
     setToast(text);
@@ -257,7 +286,7 @@ export default function Library({ info }: Props) {
   async function openPhoto(t: OpenTarget) {
     setToast(null);
     if (t.trashed) {
-      openTrash(true);
+      goTo("trash");
       return;
     }
     const show = (list: PhotoSummary[]) => {
@@ -266,15 +295,14 @@ export default function Library({ info }: Props) {
         setError("That photo isn't in the album any more.");
         return;
       }
-      setViewerIndex(index);
+      setViewer({ list: null, index, back: "All photos" });
       if (t.versionId) setOpenVersion({ photoId: t.photoId, versionId: t.versionId });
     };
-    if (!trashView && photos?.some((p) => p.id === t.photoId)) {
+    if (view === "photos" && photos?.some((p) => p.id === t.photoId)) {
       show(photos);
       return;
     }
-    setTrashView(false);
-    setSelectMode(false);
+    setView("photos");
     setSearch("");
     setFilters(NO_FILTERS);
     try {
@@ -287,7 +315,7 @@ export default function Library({ info }: Props) {
   }
 
   function showNewest() {
-    openTrash(false);
+    goTo("photos");
     setSearch("");
     setFilters(NO_FILTERS);
     setSort("imported_desc");
@@ -339,36 +367,37 @@ export default function Library({ info }: Props) {
     }
   }
 
-  function openTrash(open: boolean) {
-    setPhotos(null);
-    setViewerIndex(null);
-    setTrashView(open);
-    setSelectMode(open);
-    setSelected(new Set());
-  }
+  const viewerList = viewer ? viewer.list ?? photos ?? [] : [];
 
   // Deleting from the viewer moves on to the next photo, like a slideshow.
   async function deleteFromViewer(id: number) {
-    const remaining = (photos?.length ?? 1) - 1;
+    const remaining = viewerList.length - 1;
     await deletePhotos([id]);
-    setViewerIndex((i) => (i === null || remaining <= 0 ? null : Math.min(i, remaining - 1)));
+    setViewer((v) => {
+      if (!v || remaining <= 0) return null;
+      const list = v.list ? v.list.filter((p) => p.id !== id) : null;
+      return { ...v, list, index: Math.min(v.index, remaining - 1) };
+    });
+    if (viewer?.list) setReloadKey((k) => k + 1);
   }
 
   const closeViewer = useCallback(() => {
-    setViewerIndex(null);
+    setViewer(null);
     reloadPhotos(); // edits may change what matches the current filters
+    setReloadKey((k) => k + 1);
   }, [reloadPhotos]);
 
   const clearFilters = () => {
     setSearch("");
-    setFilters(NO_FILTERS);
+    setFilters((f) => ({ ...NO_FILTERS, missing: f.missing }));
   };
 
   const count = photos?.length ?? 0;
-  const backupOverdue = !!backupStatus && backupStatus.photos > 0 &&
-    (backupStatus.days_since === null || backupStatus.days_since >= BACKUP_REMINDER_DAYS);
   const total = facets?.total ?? info.archive?.photo_count ?? 0;
-  const filtering = hasFilters(filters);
+  const filtering = hasFilters({ ...filters, missing: "" });
+  const selecting = trashView || selected.size > 0;
+  const grouping: Grouping = view !== "photos" ? "none" : sort === "date" ? "year" : "added";
+  const selectedIds = () => photos?.filter((p) => selected.has(p.id)).map((p) => p.id) ?? [];
 
   const notifications = (
     <Notifications
@@ -380,263 +409,346 @@ export default function Library({ info }: Props) {
       onOpenSafety={() => setSafetyOpen(true)}
     />
   );
-  viewerPhotoId.current = viewerIndex !== null ? photos?.[viewerIndex]?.id ?? null : null;
+  const undoButton = lastChange && (
+    <button className="btn ghost" onClick={undo} title={`Undo: ${lastChange.summary}`}>
+      <Undo2 size={18} aria-hidden="true" /> Undo
+    </button>
+  );
+  viewerPhotoId.current = viewer ? viewerList[viewer.index]?.id ?? null : null;
 
-  return (
-    <div className="library">
-      <header className="toolbar">
-        <div className="toolbar-title">
-          <h1>{trashView ? "Recently Deleted" : "Family Photo Archive"}</h1>
-        </div>
-        {trashView ? (
-          <div className="toolbar-controls">
-            {notifications}
-            <button className="btn primary" onClick={() => openTrash(false)}>← Back to All Photos</button>
-          </div>
-        ) : (
-        <div className="toolbar-controls">
-          {lastChange && (
-            <button className="btn undo" onClick={undo} title="Undo the most recent change to photo details">
-              ↶ Undo: {lastChange.summary}
-            </button>
-          )}
-          {backupStatus && (
-            <button
-              className={`btn backup-chip${backupOverdue ? " overdue" : ""}`}
-              onClick={() => setSafetyOpen(true)}
-              title="Back up your archive, check it for damage, or restore it"
-            >
-              {backupStatus.days_since === null
-                ? backupStatus.photos > 0 ? "⚠ Not Backed Up" : "Backup"
-                : `${backupOverdue ? "⚠ " : "✓ "}Backed Up ${daysAgo(backupStatus.days_since)}`}
-            </button>
-          )}
-          <button className={`btn${selectMode ? " active" : ""}`} onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}>
-            {selectMode ? "Done Selecting" : "Select Photos"}
-          </button>
-          {notifications}
-          <button className="btn" onClick={() => setSettingsOpen(true)} title="Settings, including the AI photo tools">
-            ⚙ Settings
-          </button>
-          <button className="btn" onClick={addFiles}>Add Photos…</button>
-          <button className="btn primary" onClick={addFolder}>Add a Folder…</button>
-        </div>
-        )}
-      </header>
-
-      {trashView ? (
-        <div className="filterbar trash-note">
-          Photos here are hidden from the album, but nothing has been removed yet. Put them back any
-          time, or delete them forever to remove their files from the archive.
-        </div>
-      ) : (
-      <div className="filterbar">
-        <input
-          type="search"
-          className="search"
-          value={search}
-          placeholder="Search titles, stories, people, places…"
-          aria-label="Search photos"
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        {facets && facets.people.length > 0 && (
-          <select
-            aria-label="Person"
-            value={filters.person ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, person: e.target.value ? Number(e.target.value) : null }))}
-          >
-            <option value="">Everyone</option>
-            {facets.people.map((p) => (
-              <option key={p.id} value={p.id}>{p.name} ({p.count})</option>
-            ))}
-          </select>
-        )}
-        {facets && facets.decades.length > 0 && (
-          <select
-            aria-label="Decade"
-            value={filters.decade ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, decade: e.target.value ? Number(e.target.value) : null }))}
-          >
-            <option value="">Any decade</option>
-            {facets.decades.map((d) => (
-              <option key={d.decade} value={d.decade}>{d.decade}s ({d.count})</option>
-            ))}
-          </select>
-        )}
-        {facets && facets.tags.length > 0 && (
-          <select
-            aria-label="Tag"
-            value={filters.tag ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, tag: e.target.value ? Number(e.target.value) : null }))}
-          >
-            <option value="">Any tag</option>
-            {facets.tags.map((t) => (
-              <option key={t.id} value={t.id}>{t.name} ({t.count})</option>
-            ))}
-          </select>
-        )}
-        <select
-          aria-label="Show"
-          value={filters.missing}
-          onChange={(e) => setFilters((f) => ({ ...f, missing: e.target.value as Missing }))}
-        >
-          <option value="">All photos</option>
-          <option value="date">Missing a date{facets ? ` (${facets.missing.date})` : ""}</option>
-          <option value="people">No one named yet{facets ? ` (${facets.missing.people})` : ""}</option>
-          <option value="story">No story yet{facets ? ` (${facets.missing.story})` : ""}</option>
-          <option value="flagged">Marked “needs info”{facets ? ` (${facets.missing.flagged})` : ""}</option>
-        </select>
-        {filtering && <button className="btn small" onClick={clearFilters}>Clear Search</button>}
-      </div>
+  const searchBox = (
+    <div className="search">
+      <Search size={19} aria-hidden="true" />
+      <input
+        type="search"
+        value={search}
+        placeholder="Search people, places, stories…"
+        aria-label="Search photos"
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      {search && (
+        <button className="btn small icon" aria-label="Clear search" onClick={() => setSearch("")}>
+          <X size={16} aria-hidden="true" />
+        </button>
       )}
+    </div>
+  );
 
-      <div className="countbar">
-        {trashView ? (
-          <>
+  const filterSelects = (
+    <>
+      {facets && facets.decades.length > 0 && (
+        <select aria-label="Decade" value={filters.decade ?? ""}
+                onChange={(e) => setFilters((f) => ({ ...f, decade: e.target.value ? Number(e.target.value) : null }))}>
+          <option value="">Any decade</option>
+          {facets.decades.map((d) => <option key={d.decade} value={d.decade}>{d.decade}s ({d.count})</option>)}
+        </select>
+      )}
+      {facets && facets.people.length > 0 && (
+        <select aria-label="Person" value={filters.person ?? ""}
+                onChange={(e) => setFilters((f) => ({ ...f, person: e.target.value ? Number(e.target.value) : null }))}>
+          <option value="">Everyone</option>
+          {facets.people.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.count})</option>)}
+        </select>
+      )}
+      {facets && facets.tags.length > 0 && (
+        <select aria-label="Tag" value={filters.tag ?? ""}
+                onChange={(e) => setFilters((f) => ({ ...f, tag: e.target.value ? Number(e.target.value) : null }))}>
+          <option value="">Any tag</option>
+          {facets.tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.count})</option>)}
+        </select>
+      )}
+      {filtering && <button className="btn small ghost" onClick={clearFilters}>Clear</button>}
+    </>
+  );
+
+  const sizeControl = (
+    <label className="size-control">
+      <input type="range" min={0} max={SIZES.length - 1} step={1} value={sizeIndex}
+             onChange={(e) => setSizeIndex(Number(e.target.value))} aria-label="Photo size" />
+    </label>
+  );
+
+  function topbar() {
+    if (selected.size > 0 && !trashView) {
+      return (
+        <div className="topbar">
+          <div className="selection-head">
+            <button className="btn icon ghost" aria-label="Clear selection" onClick={clearSelection}><X size={20} aria-hidden="true" /></button>
             <strong>{selected.size.toLocaleString()} selected</strong>
-            <button className="btn small" disabled={count === 0} onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
-              Select All {count.toLocaleString()}
-            </button>
-            {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
-            <span className="filler" />
-            <button className="btn" disabled={selected.size === 0} onClick={() => putBack([...selected])}>
-              Put Back
-            </button>
-            <button className="btn danger" disabled={selected.size === 0} onClick={() => deleteForever([...selected])}>
-              Delete Forever…
-            </button>
-          </>
-        ) : selectMode ? (
-          <>
-            <strong>{selected.size.toLocaleString()} selected</strong>
-            <span className="muted">Click photos to select them. Hold Shift to select a range.</span>
-            <button className="btn small" onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
-              Select All {count.toLocaleString()}
-            </button>
-            {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
-            <span className="filler" />
-            <button className="btn" disabled={selected.size === 0} onClick={() => deletePhotos([...selected])}>
-              Delete
-            </button>
-            <button className="btn" disabled={selected.size === 0} onClick={() => setExportOpen(true)}>
-              Export Selected…
-            </button>
-            <button className="btn primary" disabled={selected.size === 0} onClick={() => setBulkOpen(true)}>
-              Edit Selected…
-            </button>
-          </>
-        ) : (
-          <span className="muted">
-            {filtering
-              ? `Showing ${count.toLocaleString()} of ${total.toLocaleString()} photos`
-              : `${count.toLocaleString()} ${count === 1 ? "photo" : "photos"}`}
-          </span>
-        )}
-        {!selectMode && (
-          <>
-            <span className="filler" />
-            {!!facets?.trashed && (
-              <button className="btn small" onClick={() => openTrash(true)}>
-                Recently Deleted ({facets.trashed.toLocaleString()})
+            {selected.size < count && (
+              <button className="btn small" onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
+                Select all {count.toLocaleString()}
               </button>
             )}
-            <label className="inline-field">
-              Order
-              <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
-                <option value="imported">Oldest added first</option>
-                <option value="imported_desc">Newest added first</option>
-                <option value="date">By date taken</option>
-              </select>
-            </label>
-            <label className="inline-field">
-              Size
-              <input
-                type="range"
-                min={0}
-                max={SIZES.length - 1}
-                step={1}
-                value={sizeIndex}
-                onChange={(e) => setSizeIndex(Number(e.target.value))}
-                aria-label="Photo size"
-              />
-            </label>
-          </>
-        )}
+            <span className="muted">Hold Shift to select a range.</span>
+          </div>
+          <span className="spacer" />
+          {notifications}
+        </div>
+      );
+    }
+    const titles: Record<View, string> = {
+      photos: "Photos", people: "People", years: "Years", map: "Map", needs: "Needs details", trash: "Recently deleted",
+    };
+    return (
+      <div className="topbar">
+        {view === "photos" ? searchBox : <h1>{titles[view]}</h1>}
+        <span className="spacer" />
+        {!trashView && undoButton}
+        {notifications}
       </div>
+    );
+  }
 
-      {error && (
-        <div className="banner error-banner">
-          <span>{error}</span>
-          <button className="btn small" onClick={() => setError(null)}>OK</button>
-        </div>
-      )}
-
-      {photos === null ? (
-        <div className="center-fill muted">Loading photos…</div>
-      ) : photos.length === 0 && trashView ? (
-        <div className="center-fill">
-          <div className="empty">
-            <h2>Nothing here</h2>
-            <p className="lead">
-              When you delete photos they wait here, so you can put them back if you change your mind.
-            </p>
-            <button className="btn primary large" onClick={() => openTrash(false)}>Back to All Photos</button>
+  function grid(emptyDone?: string) {
+    if (photos === null) return <div className="center-fill muted">Loading photos…</div>;
+    if (photos.length === 0) {
+      if (trashView) {
+        return (
+          <div className="center-fill">
+            <div className="empty">
+              <div className="empty-icon"><Trash2 size={30} aria-hidden="true" /></div>
+              <h2>Nothing here</h2>
+              <p className="lead">When you delete photos they wait here, so you can put them back if you change your mind.</p>
+            </div>
           </div>
-        </div>
-      ) : photos.length === 0 && filtering ? (
-        <div className="center-fill">
-          <div className="empty">
-            <h2>No photos match</h2>
-            <p className="lead">Try different words, or clear the search to see everything.</p>
-            <button className="btn primary large" onClick={clearFilters}>Clear Search</button>
+        );
+      }
+      if (filtering) {
+        return (
+          <div className="center-fill">
+            <div className="empty">
+              <h2>No photos match</h2>
+              <p className="lead">Try different words, or clear the search to see everything.</p>
+              <button className="btn primary large" onClick={clearFilters}>Clear search</button>
+            </div>
           </div>
-        </div>
-      ) : photos.length === 0 ? (
+        );
+      }
+      if (emptyDone) {
+        return (
+          <div className="center-fill">
+            <div className="empty">
+              <h2>All done here</h2>
+              <p className="lead">{emptyDone}</p>
+            </div>
+          </div>
+        );
+      }
+      return (
         <div className="center-fill">
           <div className="empty">
+            <div className="empty-icon"><FolderPlus size={30} aria-hidden="true" /></div>
             <h2>Let's add your first photos</h2>
             <p className="lead">
-              Choose the folder where your scanner saves photos. Everything inside it — including
-              folders within it — will be copied into your archive. Your original files stay exactly
-              where they are.
+              Choose the folder where your scanner saves photos. Everything inside it, including folders within it,
+              will be copied into your archive. Your original files stay exactly where they are.
             </p>
             <div className="actions">
-              <button className="btn primary large" onClick={addFolder}>Add a Folder of Photos…</button>
-              <button className="btn large" onClick={addFiles}>Choose Individual Photos…</button>
+              <button className="btn primary large" onClick={addFolder}>Add a folder of photos…</button>
+              <button className="btn large" onClick={addFiles}>Choose individual photos…</button>
             </div>
             <p className="muted small-print">Archive location: {info.archive?.root}</p>
           </div>
         </div>
-      ) : (
-        <PhotoGrid
-          photos={photos}
-          tileSize={SIZES[sizeIndex] ?? SIZES[1]}
-          selectMode={selectMode}
-          selected={selected}
-          onTileClick={onTileClick}
-        />
-      )}
+      );
+    }
+    return (
+      <PhotoGrid
+        photos={photos}
+        rowHeight={SIZES[sizeIndex] ?? SIZES[1]}
+        grouping={grouping}
+        selecting={selecting}
+        selected={selected}
+        onOpen={(index) => setViewer({ list: null, index, back: view === "needs" ? "Needs details" : view === "trash" ? "Recently deleted" : "All photos" })}
+        onToggle={toggle}
+      />
+    );
+  }
 
-      {toast && (
-        <div className="toast" role="status">
-          <span>{toast}</span>
-          {toastOpen && (
-            <button className="btn small" onClick={() => void openPhoto(toastOpen)}>
-              {toastOpen.trashed ? "Show" : toastOpen.versionId ? "Open and Compare" : "Open"}
-            </button>
-          )}
-          {toastDeleted ? (
-            <button className="btn small" onClick={() => { setToast(null); void putBack(toastDeleted); }}>Put Back</button>
-          ) : lastChange && toast.startsWith("Updated") && (
-            <button className="btn small" onClick={() => { setToast(null); void undo(); }}>Undo</button>
-          )}
-          <button className="btn small" onClick={() => setToast(null)}>OK</button>
-        </div>
-      )}
+  function body() {
+    switch (view) {
+      case "people":
+        return facets && facets.people.length === 0 ? (
+          <div className="center-fill">
+            <div className="empty">
+              <div className="empty-icon"><Users size={30} aria-hidden="true" /></div>
+              <h2>No one named yet</h2>
+              <p className="lead">Open a photo and add the people in it. Everyone you name gets a page here.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="cover-grid" role="list">
+            {facets?.people.map((p) => (
+              <button key={p.id} role="listitem" className="cover-card round" onClick={() => goTo("photos", { person: p.id, decade: null, tag: null })}>
+                <div className="cover-img">{p.cover ? <img src={thumbUrl(p.cover)} alt="" loading="lazy" /> : <Users size={36} aria-hidden="true" />}</div>
+                <strong>{p.name}</strong>
+                <span>{plural(p.count)}</span>
+              </button>
+            ))}
+          </div>
+        );
+      case "years":
+        return facets && facets.decades.length === 0 ? (
+          <div className="center-fill">
+            <div className="empty">
+              <div className="empty-icon"><CalendarDays size={30} aria-hidden="true" /></div>
+              <h2>No dates yet</h2>
+              <p className="lead">Add dates to your photos, even rough ones like “summer 1962”, and they'll be grouped by decade here.</p>
+              {!!facets?.missing.date && <button className="btn primary" onClick={() => goTo("needs", { missing: "date" })}>Add dates</button>}
+            </div>
+          </div>
+        ) : (
+          <div className="cover-grid" role="list">
+            {facets?.decades.map((d) => (
+              <button key={d.decade} role="listitem" className="cover-card" onClick={() => goTo("photos", { decade: d.decade, person: null, tag: null })}>
+                <div className="cover-img decade">
+                  {d.cover && <img src={thumbUrl(d.cover)} alt="" loading="lazy" />}
+                  <span className="decade-label">{d.decade}s</span>
+                </div>
+                <span>{plural(d.count)}</span>
+              </button>
+            ))}
+          </div>
+        );
+      case "map":
+        return (
+          <MapView
+            facets={facets}
+            reloadKey={reloadKey}
+            onOpen={(list, index) => setViewer({ list, index, back: "Map" })}
+            onAddPlaces={() => goTo("needs", { missing: "place" })}
+          />
+        );
+      case "needs": {
+        const tab = NEEDS.find((n) => n.missing === filters.missing) ?? NEEDS[0];
+        return (
+          <>
+            <div className="tabs" role="tablist" aria-label="What's missing">
+              {NEEDS.map((n) => (
+                <button key={n.missing} role="tab" className="tab" aria-selected={n.missing === tab.missing}
+                        onClick={() => setFilters((f) => ({ ...f, missing: n.missing }))}>
+                  {n.label} <span className="count">{facets ? facets.missing[n.missing].toLocaleString() : ""}</span>
+                </button>
+              ))}
+            </div>
+            <p className="note">
+              {tab.missing === "place"
+                ? "Select photos taken in the same place and choose Set place, or open one to fill it in."
+                : "Select several photos to fill in the same details at once, or open one to fill in its own."}
+            </p>
+            {grid(tab.done)}
+          </>
+        );
+      }
+      case "trash":
+        return (
+          <>
+            <div className="filterbar">
+              <div className="selection-head">
+                <strong>{selected.size.toLocaleString()} selected</strong>
+                <button className="btn small" disabled={count === 0} onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
+                  Select all {count.toLocaleString()}
+                </button>
+                {selected.size > 0 && <button className="btn small ghost" onClick={clearSelection}>Clear</button>}
+              </div>
+            </div>
+            <p className="note">
+              Photos here are hidden from the album, but nothing has been removed yet. Put them back any time, or
+              delete them forever to remove their files from the archive.
+            </p>
+            {grid()}
+          </>
+        );
+      default:
+        return (
+          <>
+            <div className="filterbar">
+              <span className="count-text">
+                {filtering ? `${count.toLocaleString()} of ${total.toLocaleString()} photos` : plural(count)}
+              </span>
+              {filterSelects}
+              <span className="spacer" />
+              <select aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
+                <option value="date">By year taken</option>
+                <option value="imported_desc">Newest added first</option>
+                <option value="imported">Oldest added first</option>
+              </select>
+              {sizeControl}
+            </div>
+            {grid()}
+          </>
+        );
+    }
+  }
+
+  const showBar = selected.size > 0;
+
+  return (
+    <div className="app">
+      <Sidebar
+        view={view}
+        onView={(v) => goTo(v)}
+        facets={facets}
+        backup={backupStatus}
+        onAddFiles={addFiles}
+        onAddFolder={addFolder}
+        onOpenBackup={() => setSafetyOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      <main className="main">
+        {topbar()}
+
+        {error && (
+          <div className="banner error-banner">
+            <span>{error}</span>
+            <button className="btn small" onClick={() => setError(null)}>OK</button>
+          </div>
+        )}
+
+        {body()}
+
+        {showBar && (
+          <div className="selection-bar" role="toolbar" aria-label={`${selected.size} selected photos`}>
+            {trashView ? (
+              <>
+                <button className="btn" onClick={() => putBack([...selected])}>Put back</button>
+                <button className="btn danger-text" onClick={() => deleteForever([...selected])}>Delete forever…</button>
+              </>
+            ) : (
+              <>
+                <button className="btn" onClick={() => setBulk("people")}><UserPlus size={18} aria-hidden="true" /> Add people</button>
+                <button className="btn" onClick={() => setBulk("tags")}><Tag size={18} aria-hidden="true" /> Add tags</button>
+                <button className="btn" onClick={() => setBulk("date")}><CalendarDays size={18} aria-hidden="true" /> Set date</button>
+                <button className="btn" onClick={() => setBulk("place")}><MapPin size={18} aria-hidden="true" /> Set place</button>
+                <button className="btn" onClick={() => setExportOpen(true)}><Download size={18} aria-hidden="true" /> Export</button>
+                <button className="btn danger-text" onClick={() => deletePhotos([...selected])}><Trash2 size={18} aria-hidden="true" /> Delete</button>
+              </>
+            )}
+          </div>
+        )}
+
+        {toast && (
+          <div className={`toast${showBar ? " lifted" : ""}`} role="status">
+            <span>{toast}</span>
+            {toastOpen && (
+              <button className="btn small" onClick={() => void openPhoto(toastOpen)}>
+                {toastOpen.trashed ? "Show" : toastOpen.versionId ? "Open and compare" : "Open"}
+              </button>
+            )}
+            {toastDeleted ? (
+              <button className="btn small" onClick={() => { setToast(null); void putBack(toastDeleted); }}>Put back</button>
+            ) : lastChange && toast.startsWith("Updated") && (
+              <button className="btn small" onClick={() => { setToast(null); void undo(); }}>Undo</button>
+            )}
+            <button className="btn small icon" aria-label="Dismiss" onClick={() => setToast(null)}><X size={16} aria-hidden="true" /></button>
+          </div>
+        )}
+      </main>
 
       {exportOpen && (
         <ExportDialog
-          photoIds={photos?.filter((p) => selected.has(p.id)).map((p) => p.id) ?? []}
+          photoIds={selectedIds()}
           onStarted={async () => {
             setExportOpen(false);
             setJobs((await api.jobs()).jobs);
@@ -661,18 +773,19 @@ export default function Library({ info }: Props) {
         />
       )}
 
-      {bulkOpen && (
-        <BulkEditDialog count={selected.size} facets={facets} onApply={applyBulk} onClose={() => setBulkOpen(false)} />
+      {bulk && (
+        <BulkEditDialog count={selected.size} facets={facets} focus={bulk} onApply={applyBulk} onClose={() => setBulk(null)} />
       )}
 
-      {viewerIndex !== null && photos && photos[viewerIndex] && (
+      {viewer && viewerList[viewer.index] && (
         <Viewer
-          photos={photos}
-          index={viewerIndex}
+          photos={viewerList}
+          index={viewer.index}
+          backLabel={viewer.back}
           facets={facets}
           reloadKey={reloadKey}
           lastChange={lastChange}
-          onIndexChange={setViewerIndex}
+          onIndexChange={(index) => setViewer((v) => (v ? { ...v, index } : v))}
           onClose={closeViewer}
           onSaved={onSaved}
           onUndo={undo}

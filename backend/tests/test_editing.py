@@ -239,6 +239,11 @@ def test_switch_and_remove_versions(client):
     assert r["versions"][0]["shown"]  # falls back to the original
     assert client.post("/api/photos/1/versions/0/remove", headers=H).status_code == 400
     assert client.post("/api/photos/1/shown-version", json={"version_id": vid}, headers=H).status_code == 404
+    # A notification may still show the removed version's picture: it falls back to the photo.
+    r = client.get(f"/api/photos/1/versions/{vid}/thumb", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/api/photos/1/thumb"
+    assert client.get(f"/api/photos/1/versions/{vid}/thumb").status_code == 200
+    assert client.get(f"/api/photos/999/versions/{vid}/thumb").status_code == 404
 
 
 def test_edit_on_top_of_another_version(client):

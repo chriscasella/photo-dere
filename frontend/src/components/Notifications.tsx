@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Bell, Download, HardDrive, Images, ShieldCheck, Upload, Circle, type LucideIcon } from "lucide-react";
 import { isActive, safetyApi, versionThumbUrl, type ImportResult, type Job } from "../api";
 
 const RUNNING_LABEL: Record<string, string> = {
@@ -12,12 +13,12 @@ const RUNNING_LABEL: Record<string, string> = {
   rebuild_cache: "Preparing photos for viewing",
 };
 
-const ICON: Record<string, string> = {
-  import: "📥",
-  backup: "💾",
-  verify: "🛡️",
-  export: "📤",
-  rebuild_cache: "🖼️",
+const ICON: Record<string, LucideIcon> = {
+  import: Download,
+  backup: HardDrive,
+  verify: ShieldCheck,
+  export: Upload,
+  rebuild_cache: Images,
 };
 
 /** Housekeeping the app starts by itself: listed, but never counted as new or announced. */
@@ -188,7 +189,7 @@ export default function Notifications({ jobs, onCancel, onDismiss, onOpenPhoto, 
   return (
     <div className="notif" ref={root}>
       <button
-        className={`btn notif-button${running.length ? " busy" : ""}`}
+        className={`btn icon notif-button${running.length ? " busy" : ""}`}
         aria-label={label}
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -204,7 +205,7 @@ export default function Notifications({ jobs, onCancel, onDismiss, onOpenPhoto, 
             <span>{progress}%</span>
           </>
         ) : (
-          <span aria-hidden="true">🔔</span>
+          <Bell size={20} aria-hidden="true" />
         )}
         {unseen.length > 0 && <span className={`notif-badge ${worst}`} aria-hidden="true">{unseen.length}</span>}
       </button>
@@ -257,10 +258,13 @@ export default function Notifications({ jobs, onCancel, onDismiss, onOpenPhoto, 
 }
 
 function Thumb({ job }: { job: Job }) {
-  if (!job.photo_id) return <span className="notif-thumb icon" aria-hidden="true">{ICON[job.type] ?? "•"}</span>;
+  if (!job.photo_id) {
+    const Icon = ICON[job.type] ?? Circle;
+    return <span className="notif-thumb icon" aria-hidden="true"><Icon size={22} /></span>;
+  }
   const v = job.status === "done" ? job.result?.version_id : undefined;
   const src = v ? versionThumbUrl(job.photo_id, v) : `/api/photos/${job.photo_id}/thumb`;
-  return <img className="notif-thumb" src={src} alt="" loading="lazy" />;
+  return <img className="notif-thumb" src={src} alt="" loading="lazy" />; // a discarded version shows the photo
 }
 
 interface ItemProps {

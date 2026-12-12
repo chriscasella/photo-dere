@@ -241,10 +241,115 @@ export interface AiModel {
   name: string;
 }
 
+export type AiTask = "colorize" | "restore" | "restore_color" | "enhance" | "cleanup";
+export type ColorizeMode = "faithful" | "repaint";
+
+export interface AiTools {
+  available: boolean;
+  model: string | null;
+  tasks: { key: AiTask; title: string }[];
+  seconds: number | null;
+  colorize_mode: ColorizeMode;
+  prompts: Partial<Record<AiTask, string>>;
+}
+
 export interface AiStatus {
   colorize: AiModel[];
   device: string;
+  tools: AiTools;
 }
+
+export interface PackVariantInfo {
+  key: string;
+  title: string;
+  description: string;
+  download_bytes: number;
+  disk_bytes: number;
+}
+
+export interface PackInfo {
+  key: string;
+  title: string;
+  description: string;
+  license: string;
+  sources: string[];
+  installed: string | null;
+  recommended: string;
+  variants: PackVariantInfo[];
+}
+
+export interface PackTaskState {
+  running: boolean;
+  pack?: string;
+  variant?: string;
+  title?: string;
+  source?: "internet" | "folder";
+  done_bytes?: number;
+  total_bytes?: number;
+  file?: string;
+  error?: string | null;
+  finished?: boolean;
+  cancelled?: boolean;
+}
+
+export interface AiModelProfile {
+  id: string;
+  name: string;
+  diffusion_model: string;
+  vae: string;
+  llm: string;
+  llm_vision: string;
+  lora: string;
+  model_args: string;
+  steps: number;
+  cfg_scale: number;
+  flow_shift: number | null;
+  sampling_method: string;
+  offload: boolean;
+  custom: boolean;
+  missing: string[];
+  seconds: number | null;
+}
+
+export interface AiSettings {
+  ai_dir: string;
+  free_bytes: number;
+  gpu: { vendor: string; name: string; vram_gb: number | null };
+  ram_gb: number;
+  engine: string;
+  estimate_seconds: number;
+  engine_bytes: number;
+  packs: PackInfo[];
+  task: PackTaskState;
+  models: AiModelProfile[];
+  active_model: string | null;
+  engine_ready: boolean;
+  settings: { colorize_mode: ColorizeMode; prompts: Partial<Record<AiTask, string>> };
+  default_prompts: Record<AiTask, string>;
+  task_titles: Record<AiTask, string>;
+  samplers: string[];
+}
+
+export type CustomModelInput = Partial<Omit<AiModelProfile, "custom" | "missing" | "seconds">> & { name: string };
+
+export const aiSettingsApi = {
+  get: () => request<AiSettings>("GET", "/api/ai/settings"),
+  update: (changes: { active_model?: string; colorize_mode?: ColorizeMode; prompts?: Partial<Record<AiTask, string>> }) =>
+    request<AiSettings>("PUT", "/api/ai/settings", changes),
+  install: (pack: string, variant: string, folder?: string) =>
+    request<AiSettings>("POST", `/api/ai/packs/${pack}/install`, { variant, folder: folder ?? null }),
+  cancelInstall: () => request<{ ok: boolean }>("POST", "/api/ai/packs/cancel"),
+  remove: (pack: string) => request<AiSettings>("POST", `/api/ai/packs/${pack}/remove`),
+  setLocation: (path: string) => request<AiSettings>("POST", "/api/ai/location", { path }),
+  saveModel: (model: CustomModelInput) => request<AiSettings>("POST", "/api/ai/models", model),
+  removeModel: (id: string) => request<AiSettings>("POST", `/api/ai/models/${id}/remove`),
+};
+
+export const gigabytes = (bytes: number) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+
+export const aboutTime = (seconds: number) =>
+  seconds < 90 ? `about ${Math.max(5, Math.round(seconds / 5) * 5)} seconds` : `about ${Math.round(seconds / 60)} minutes`;
 
 export const aiApi = {
   status: () => request<AiStatus>("GET", "/api/ai"),
@@ -252,6 +357,8 @@ export const aiApi = {
     request<{ monochrome: boolean }>("GET", `/api/photos/${photoId}/colorize-check?base=${base}`),
   colorize: (photoId: number, base: number, model: string, strength: number) =>
     request<{ job_id: number }>("POST", `/api/photos/${photoId}/colorize`, { base, model, strength }),
+  edit: (photoId: number, base: number, task: AiTask, mode?: ColorizeMode) =>
+    request<{ job_id: number }>("POST", `/api/photos/${photoId}/ai-edit`, { base, task, mode: mode ?? "" }),
 };
 
 export const versionApi = {

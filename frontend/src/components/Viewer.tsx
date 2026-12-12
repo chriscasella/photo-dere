@@ -5,6 +5,8 @@ import {
   sameEdits,
   aiApi,
   type AiStatus,
+  type AiTask,
+  type ColorizeMode,
   versionApi,
   versionPreviewUrl,
   versionThumbUrl,
@@ -15,6 +17,7 @@ import {
   type PhotoSummary,
   type Version,
 } from "../api";
+import AiToolsDialog from "./AiToolsDialog";
 import ColorizeDialog from "./ColorizeDialog";
 import CompareView from "./CompareView";
 import DetailsPanel from "./DetailsPanel";
@@ -32,6 +35,8 @@ interface Props {
   onUndo: () => void;
   onVersionsChanged: () => void;
   onDelete: (photoId: number) => void;
+  onOpenSettings: () => void;
+  aiVersion: number; // changes when AI tools were installed or changed in Settings
 }
 
 const isTyping = (target: EventTarget | null) =>
@@ -75,10 +80,11 @@ export default function Viewer(props: Props) {
   const [message, setMessage] = useState<string | null>(null);
   const [ai, setAi] = useState<AiStatus | null>(null);
   const [colorizing, setColorizing] = useState<{ base: number; model?: string; strength?: number } | null>(null);
+  const [aiToolsOpen, setAiToolsOpen] = useState(false);
 
   useEffect(() => {
     aiApi.status().then(setAi, () => setAi(null));
-  }, []);
+  }, [props.aiVersion]);
 
   useEffect(() => localStorage.setItem("showDetails", showDetails ? "1" : "0"), [showDetails]);
 
@@ -107,7 +113,7 @@ export default function Viewer(props: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editing || saving || colorizing) return; // the editor and dialogs handle their own keys
+      if (editing || saving || colorizing || aiToolsOpen) return; // the editor and dialogs handle their own keys
       if (e.key === "Escape") {
         if (isTyping(e.target)) (e.target as HTMLElement).blur();
         else if (comparing) setComparing(false);
@@ -120,7 +126,7 @@ export default function Viewer(props: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, saving, comparing, colorizing]);
+  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, saving, comparing, colorizing, aiToolsOpen]);
 
   // Warm the cache for the neighbours so paging feels instant.
   useEffect(() => {
@@ -193,6 +199,33 @@ export default function Viewer(props: Props) {
     }
   }
 
+  /** Run one of the big AI tools and show the result beside what it came from. */
+  async function runAiTool(base: number, task: AiTask, mode?: ColorizeMode) {
+    const { job_id } = await aiApi.edit(photo.id, base, task, mode);
+    setColorizing(null);
+    setAiToolsOpen(false);
+    setMessage(null);
+    setSaving("Starting the AI…");
+    try {
+      const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
+      if (job.status === "done" && job.result?.version_id) {
+        await loadVersions(job.result.version_id);
+        setComparing(true);
+        setMessage("Here's the AI version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.");
+        onVersionsChanged();
+      } else if (job.status === "cancelled") {
+        setMessage("The AI tool was stopped.");
+      } else {
+        setMessage(`The AI tool didn't work: ${job.error ?? "unknown problem"}`);
+      }
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  // AI tools start from the photo itself, never from another AI result.
+  const aiBase = current ? (current.is_ai ? current.base ?? 0 : current.id) : 0;
+
   async function showInAlbum(id: number) {
     const { versions } = await versionApi.show(photo.id, id);
     setVersions(versions);
@@ -235,6 +268,9 @@ export default function Viewer(props: Props) {
               🎨 Add Color
             </button>
           )}
+          <button className="btn dark" disabled={!current || !!saving} onClick={() => setAiToolsOpen(true)}>
+            ✨ Restore
+          </button>
           <button
             className="btn dark"
             disabled={!!saving}
@@ -327,7 +363,18 @@ export default function Viewer(props: Props) {
           initialModel={colorizing.model}
           initialStrength={colorizing.strength}
           onStart={runColorize}
+          tools={ai.tools}
+          onStartBest={(mode) => runAiTool(colorizing.base, "colorize", mode)}
           onClose={() => setColorizing(null)}
+        />
+      )}
+
+      {aiToolsOpen && (
+        <AiToolsDialog
+          tools={ai?.tools ?? null}
+          onStart={(task) => runAiTool(aiBase, task)}
+          onOpenSettings={() => { setAiToolsOpen(false); props.onOpenSettings(); }}
+          onClose={() => setAiToolsOpen(false)}
         />
       )}
 

@@ -18,8 +18,9 @@ from fastapi.responses import Response
 
 from . import __version__, editing, imaging, importer, jobs, metadata, versions, xmp  # noqa: F401  (importer/versions register job handlers)
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
+from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
-from . import trash
+from . import config, trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -561,10 +562,162 @@ def _model_dict(m: ai_runtime.ModelInfo) -> dict:
 @app.get("/api/ai")
 def ai_status():
     """Which offline AI features are installed on this computer."""
+    profile = generative.active_profile()
+    ready = generative.available()
     return {
         "colorize": [_model_dict(m) for m in ai_runtime.available("colorize")],
         "device": ai_runtime.device_label(),
+        "tools": {
+            "available": ready,
+            "model": profile.name if profile else None,
+            "tasks": [{"key": t.key, "title": t.title} for t in generative.TASKS.values()],
+            "seconds": (generative.expected_seconds(profile) if profile else None)
+                       or ai_gpu.estimate_seconds(ai_gpu.detect()),
+            **generative.settings(),
+        },
     }
+
+
+class AiEditRequest(BaseModel):
+    base: int = 0
+    task: str
+    mode: str = ""
+
+
+@app.post("/api/photos/{photo_id}/ai-edit")
+def start_ai_edit(photo_id: int, req: AiEditRequest):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    if req.task not in generative.TASKS:
+        raise HTTPException(400, "Unknown AI tool.")
+    if not generative.available():
+        raise HTTPException(409, "The AI photo tools aren't set up on this computer. Open Settings to add them.")
+    _require_version(archive, photo_id, req.base)
+    mode = req.mode if req.mode in generative.COLORIZE_MODES else generative.settings()["colorize_mode"]
+    profile = generative.active_profile()
+    job_id = jobs.enqueue(
+        archive, "ai_edit",
+        {"photo_id": photo_id, "base": req.base, "task": req.task, "mode": mode, "profile": profile.id},
+        photo_id=photo_id,
+    )
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+# --- AI settings: packs, models, prompts -------------------------------------------
+
+
+def _ai_settings_dict() -> dict:
+    active = generative.active_profile()
+    return {
+        **ai_packs.status(),
+        "models": [{**p.as_dict(), "missing": p.missing(),
+                    "seconds": generative.expected_seconds(p)} for p in generative.profiles()],
+        "active_model": active.id if active else None,
+        "engine_ready": generative.engine_ready(),
+        "settings": generative.settings(),
+        "default_prompts": {t.key: t.prompt for t in generative.TASKS.values()},
+        "task_titles": {t.key: t.title for t in generative.TASKS.values()},
+        "samplers": list(generative.SAMPLERS),
+    }
+
+
+@app.get("/api/ai/settings")
+def ai_settings():
+    return _ai_settings_dict()
+
+
+class AiSettingsUpdate(BaseModel):
+    active_model: str | None = None
+    colorize_mode: str | None = None
+    prompts: dict[str, str] | None = None
+
+
+@app.put("/api/ai/settings")
+def update_ai_settings(req: AiSettingsUpdate):
+    changes: dict = {}
+    if req.active_model is not None:
+        if req.active_model not in {p.id for p in generative.profiles()}:
+            raise HTTPException(400, "That AI model isn't set up.")
+        changes["ai_active"] = req.active_model
+    if req.colorize_mode is not None:
+        if req.colorize_mode not in generative.COLORIZE_MODES:
+            raise HTTPException(400, "Unknown colorize mode.")
+        changes["ai_colorize_mode"] = req.colorize_mode
+    if req.prompts is not None:
+        changes["ai_prompts"] = {k: v.strip()[:2000] for k, v in req.prompts.items()
+                                 if k in generative.TASKS and v.strip() and v.strip() != generative.TASKS[k].prompt}
+    if changes:
+        config.update(**changes)
+    return _ai_settings_dict()
+
+
+class PackRequest(BaseModel):
+    variant: str
+    folder: str | None = None
+
+
+@app.post("/api/ai/packs/{pack_key}/install")
+def install_pack(pack_key: str, req: PackRequest):
+    """Download a pack (only ever after the person confirmed), or copy it from a folder."""
+    folder = None
+    if req.folder:
+        folder = Path(req.folder.strip().strip('"'))
+        if not folder.is_absolute() or not folder.is_dir():
+            raise HTTPException(400, "Please choose the folder that has the AI pack files.")
+    try:
+        ai_packs.task.start(pack_key, req.variant, folder)
+    except ai_packs.PackError as e:
+        raise HTTPException(400, str(e))
+    return _ai_settings_dict()
+
+
+@app.post("/api/ai/packs/cancel")
+def cancel_pack_install():
+    ai_packs.task.cancel()
+    return {"ok": True}
+
+
+@app.post("/api/ai/packs/{pack_key}/remove")
+def remove_pack(pack_key: str):
+    try:
+        ai_packs.remove(pack_key)
+    except ai_packs.PackError as e:
+        raise HTTPException(400, str(e))
+    return _ai_settings_dict()
+
+
+@app.post("/api/ai/location")
+def set_ai_location(req: ArchiveRequest):
+    path = Path(req.path.strip().strip('"'))
+    if not req.path.strip() or not path.is_absolute():
+        raise HTTPException(400, "Please choose a full folder location.")
+    archive = state.archive
+    if archive is not None and (path == archive.root or archive.root in path.parents):
+        raise HTTPException(400, "Keep the AI files outside the photo archive, so backups stay small.")
+    try:
+        ai_packs.set_ai_dir(path)
+    except ai_packs.PackError as e:
+        raise HTTPException(400, str(e))
+    except OSError as e:
+        raise HTTPException(400, f"That folder couldn't be used ({e.strerror or e}).")
+    return _ai_settings_dict()
+
+
+@app.post("/api/ai/models")
+def save_custom_model(req: dict):
+    try:
+        profile = generative.validate_custom(req)
+    except generative.GenerativeError as e:
+        raise HTTPException(400, str(e))
+    generative.save_custom(profile)
+    return _ai_settings_dict()
+
+
+@app.post("/api/ai/models/{model_id}/remove")
+def delete_custom_model(model_id: str):
+    generative.delete_custom(model_id)
+    return _ai_settings_dict()
 
 
 @app.get("/api/photos/{photo_id}/colorize-check")

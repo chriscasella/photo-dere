@@ -193,7 +193,7 @@ def _now() -> str:
 
 def save_derivative(archive: Archive, photo: sqlite3.Row, base: int, out: Image.Image,
                     operation: str, params: dict[str, Any], *, model_name: str | None = None,
-                    model_version: str | None = None, show: bool = True) -> int:
+                    model_version: str | None = None, show: bool = True, label: str = "") -> int:
     """Store a rendered version: written beside the vault, moved into place
     atomically, recorded, cached and tagged with the photo's details. `show`
     makes it the version shown in the album. Returns the new version id."""
@@ -215,10 +215,10 @@ def save_derivative(archive: Archive, photo: sqlite3.Row, base: int, out: Image.
         with archive.db() as conn:
             cur = conn.execute(
                 "INSERT INTO derivatives (photo_id, parent_derivative_id, file_path, operation_type, "
-                "parameters_json, is_ai_generated, model_name, model_version, width, height, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "parameters_json, is_ai_generated, model_name, model_version, width, height, created_at, label) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (photo_id, None if base == ORIGINAL else base, rel, operation, json.dumps(params),
-                 1 if model_name else 0, model_name, model_version, width, height, _now()),
+                 1 if model_name else 0, model_name, model_version, width, height, _now(), label),
             )
             deriv_id = int(cur.lastrowid)
             if show:

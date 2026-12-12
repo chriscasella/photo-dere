@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { aiApi, type AiModel } from "../api";
+import { aboutTime, aiApi, type AiModel, type AiTools, type ColorizeMode } from "../api";
 
 interface Props {
   photoId: number;
@@ -9,6 +9,9 @@ interface Props {
   initialModel?: string;
   initialStrength?: number;
   onStart: (model: string, strength: number) => Promise<void>;
+  /** The big AI model, when it's set up: "best" quality. */
+  tools?: AiTools | null;
+  onStartBest?: (mode: ColorizeMode) => Promise<void>;
   onClose: () => void;
 }
 
@@ -18,8 +21,11 @@ const STRENGTHS = [
   { value: 1.3, label: "Strong" },
 ];
 
-export default function ColorizeDialog({ photoId, base, models, device, initialModel, initialStrength, onStart, onClose }: Props) {
+export default function ColorizeDialog({ photoId, base, models, device, initialModel, initialStrength, onStart, tools, onStartBest, onClose }: Props) {
   const ids = { title: useId(), strength: useId() };
+  const bestAvailable = !!tools?.available && !!onStartBest;
+  const [quality, setQuality] = useState<"best" | "quick">(bestAvailable ? "best" : "quick");
+  const [mode, setMode] = useState<ColorizeMode>(tools?.colorize_mode ?? "faithful");
   const [model, setModel] = useState(
     models.some((m) => m.key === initialModel) ? initialModel! : models[0]?.key ?? "",
   );
@@ -44,7 +50,8 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
     setBusy(true);
     setError(null);
     try {
-      await onStart(model, strength);
+      if (quality === "best" && onStartBest) await onStartBest(mode);
+      else await onStart(model, strength);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -67,6 +74,39 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
           </p>
         )}
 
+        {bestAvailable && (
+          <>
+            <span className="field" id={`${ids.title}-q`}>Quality</span>
+            <div className="segmented" role="radiogroup" aria-labelledby={`${ids.title}-q`}>
+              <button role="radio" aria-checked={quality === "best"} className={`btn${quality === "best" ? " active" : ""}`}
+                      onClick={() => setQuality("best")}>
+                Best ({tools?.seconds ? aboutTime(tools.seconds).replace("about ", "~") : "a minute or more"})
+              </button>
+              <button role="radio" aria-checked={quality === "quick"} className={`btn${quality === "quick" ? " active" : ""}`}
+                      onClick={() => setQuality("quick")}>
+                Quick (seconds)
+              </button>
+            </div>
+          </>
+        )}
+
+        {quality === "best" ? (
+          <div className="choice-list" role="radiogroup" aria-label="How to color">
+            {([
+              ["faithful", "Keep the real faces (recommended)",
+                "Only the AI's colors are used, on your photo's own detail. Faces stay exactly as they were."],
+              ["repaint", "Let the AI repaint the photo",
+                "Often more vivid and polished, but faces and details can change slightly."],
+            ] as const).map(([key, title, desc]) => (
+              <label key={key} className={`choice${mode === key ? " selected" : ""}`}>
+                <input type="radio" name="colorize-mode" aria-label={title} aria-describedby={`${ids.title}-${key}`}
+                       checked={mode === key} onChange={() => setMode(key)} />
+                <span><strong>{title}</strong><span className="muted" id={`${ids.title}-${key}`}>{desc}</span></span>
+              </label>
+            ))}
+          </div>
+        ) : (
+        <>
         <span className="field">Style</span>
         <div className="choice-list" role="radiogroup" aria-label="Style">
           {models.map((m) => (
@@ -101,12 +141,14 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
             </button>
           ))}
         </div>
+        </>
+        )}
 
         <p className="field-hint muted">Runs on this computer's {device}. Nothing is sent over the internet.</p>
         {error && <p className="error">{error}</p>}
         <div className="actions end">
           <button className="btn" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || !model} onClick={start}>
+          <button className="btn primary" disabled={busy || (quality === "quick" && !model)} onClick={start}>
             {busy ? "Starting…" : "Add Color"}
           </button>
         </div>

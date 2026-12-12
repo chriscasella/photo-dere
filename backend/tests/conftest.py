@@ -14,6 +14,15 @@ from PIL import Image
 def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_ARCHIVE_DATA_DIR", str(tmp_path / "appdata"))
     monkeypatch.setenv("PHOTO_ARCHIVE_DEFAULT_ROOT", str(tmp_path / "default-location"))
+    # AI packs: never the real folder, never the real graphics card or engine.
+    monkeypatch.setenv("PHOTO_ARCHIVE_AI_DIR", str(tmp_path / "ai"))
+    monkeypatch.setenv("PHOTO_ARCHIVE_FAKE_GPU", "nvidia:Test Card:12")
+    monkeypatch.setenv("PHOTO_ARCHIVE_FAKE_RAM_GB", "64")
+    monkeypatch.delenv("PHOTO_ARCHIVE_SD_CLI", raising=False)
+    from app.ai import gpu
+
+    gpu.detect.cache_clear()
+    gpu.ram_gb.cache_clear()
 
 
 @pytest.fixture

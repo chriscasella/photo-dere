@@ -20,6 +20,7 @@ import BackupDialog from "./BackupDialog";
 import BulkEditDialog from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
 import RestoreDialog from "./RestoreDialog";
+import SettingsDialog from "./SettingsDialog";
 import { BACKUP_REMINDER_DAYS, daysAgo, safetyApi, type BackupStatus } from "../api";
 import { parentOf } from "../paths";
 import JobPanel from "./JobPanel";
@@ -50,6 +51,9 @@ export default function Library({ info }: Props) {
   const [exportOpen, setExportOpen] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiVersion, setAiVersion] = useState(0);
+  const aiChanged = useCallback(() => setAiVersion((v) => v + 1), []);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const refreshBackup = useCallback(() => {
     safetyApi.status().then(setBackupStatus, () => undefined);
@@ -141,13 +145,13 @@ export default function Library({ info }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || viewerIndex !== null || bulkOpen || exportOpen) return;
+      if (e.key !== "Escape" || viewerIndex !== null || bulkOpen || exportOpen || settingsOpen) return;
       if (trashView) openTrash(false);
       else if (selectMode) exitSelect();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectMode, viewerIndex, bulkOpen, exportOpen, trashView]);
+  }, [selectMode, viewerIndex, bulkOpen, exportOpen, trashView, settingsOpen]);
 
   async function startImport(paths: string[] | null) {
     if (!paths) return;
@@ -333,6 +337,9 @@ export default function Library({ info }: Props) {
           )}
           <button className={`btn${selectMode ? " active" : ""}`} onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}>
             {selectMode ? "Done Selecting" : "Select Photos"}
+          </button>
+          <button className="btn" onClick={() => setSettingsOpen(true)} title="Settings, including the AI photo tools">
+            ⚙ Settings
           </button>
           <button className="btn" onClick={addFiles}>Add Photos…</button>
           <button className="btn primary" onClick={addFolder}>Add a Folder…</button>
@@ -598,8 +605,12 @@ export default function Library({ info }: Props) {
           onUndo={undo}
           onVersionsChanged={reloadPhotos}
           onDelete={deleteFromViewer}
+          onOpenSettings={() => setSettingsOpen(true)}
+          aiVersion={aiVersion}
         />
       )}
+
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onChanged={aiChanged} />}
     </div>
   );
 }

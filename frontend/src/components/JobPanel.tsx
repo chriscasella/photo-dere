@@ -5,6 +5,7 @@ const RUNNING_LABEL: Record<string, string> = {
   import: "Adding photos",
   edit: "Saving your edited photo",
   colorize: "Adding color with AI",
+  ai_edit: "AI photo tool",
   backup: "Backing up",
   verify: "Checking photos for damage",
   export: "Exporting photos",
@@ -83,6 +84,13 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
       : job.status === "cancelled"
         ? "Colorizing was stopped. Nothing was changed."
         : `Adding color didn't work: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "ai_edit") {
+    text = job.status === "done"
+      ? "The AI tool finished. Open the photo to compare the new version with the one it came from."
+      : job.status === "cancelled"
+        ? "The AI tool was stopped. Nothing was changed."
+        : `The AI tool didn't work: ${job.error ?? "unknown problem"}`;
     tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
   } else if (job.type === "backup") {
     text = job.status === "done"

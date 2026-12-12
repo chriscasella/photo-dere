@@ -4,6 +4,7 @@
 interface NativeApi {
   pick_folder(): Promise<string | null>;
   pick_files(): Promise<string[] | null>;
+  pick_model_file(): Promise<string | null>;
 }
 
 declare global {
@@ -36,6 +37,13 @@ export async function pickFolder(): Promise<string | null> {
   const native = await getNative();
   if (native) return (await native.pick_folder()) ?? null;
   const typed = window.prompt("Developer mode: type a full folder path");
+  return typed?.trim() || null;
+}
+
+export async function pickModelFile(): Promise<string | null> {
+  const native = await getNative();
+  if (native) return (await native.pick_model_file()) ?? null;
+  const typed = window.prompt("Developer mode: type the full path of the model file");
   return typed?.trim() || null;
 }
 

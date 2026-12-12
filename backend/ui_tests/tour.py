@@ -371,6 +371,66 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_text("25 photos", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Recently Deleted (1)")).to_be_hidden()
 
+    # --- AI photo tools: nothing downloads without consent; your own model works ---
+    ai_dir = data.parent / "ai"
+    mine = data.parent / "my model"
+    mine.mkdir()
+    model_files = {}
+    for label, name in [("Model file", "edit.gguf"), ("VAE file", "vae.safetensors"), ("Text encoder", "text.gguf")]:
+        (mine / name).write_bytes(b"x")
+        model_files[label] = str(mine / name)
+    first = api("/api/photos")["photos"][0]["id"]
+    page.locator(".tile").first.click()
+    page.get_by_role("button", name="✨ Restore").click()
+    tools = page.get_by_role("dialog", name="Restore with AI")
+    expect(tools.get_by_text("Photo Restoration")).to_be_visible()
+    tools.get_by_role("button", name="Open Settings…").click()
+    settings = page.get_by_role("dialog", name="Settings")
+    expect(settings.get_by_text("Test Card (12 GB)")).to_be_visible()
+    expect(settings.get_by_text("Recommended for this computer")).to_be_visible()
+    settings.get_by_role("button", name="Download…").click()
+    confirm = page.get_by_role("alertdialog", name="Download from the Internet?")
+    expect(confirm.get_by_text("huggingface.co", exact=False)).to_be_visible()
+    expect(confirm.get_by_role("button", name=re.compile(r"Download \d+ GB"))).to_be_visible()
+    shot("19-download-confirm")
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(confirm).to_be_hidden()
+    assert not (ai_dir / "models").exists() and not (ai_dir / "downloads").exists()  # nothing fetched
+    settings.get_by_text("Advanced: use your own AI model").click()
+    settings.get_by_role("button", name="Add Your Own Model…").click()
+    settings.get_by_label("Name", exact=True).fill("Test Model")
+    for label, path in model_files.items():
+        settings.get_by_label(label, exact=True).fill(path)
+    settings.get_by_role("button", name="Save Model").click()
+    expect(settings.get_by_role("radio", name="Test Model")).to_be_checked()
+    expect(settings.get_by_role("radio", name="Keep the real faces (recommended)")).to_be_checked()
+    shot("20-settings")
+    settings.get_by_role("button", name="Done").click()
+    expect(settings).to_be_hidden()
+
+    page.get_by_role("button", name="✨ Restore").click()
+    tools = page.get_by_role("dialog", name="Restore with AI")
+    tools.get_by_role("radio", name="Clean Up Dust & Scratches").click()
+    shot("21-ai-tools")
+    tools.get_by_role("button", name="Clean Up Dust & Scratches").click()
+    expect(page.locator(".version-message")).to_contain_text("Here's the AI version", timeout=60_000)
+    assert_compare_fits(page)
+    page.get_by_role("button", name="Stop Comparing").click()
+    page.get_by_role("button", name="🎨 Add Color").click()
+    color = page.get_by_role("dialog", name="Add Color with AI")
+    expect(color.get_by_role("radio", name=re.compile("^Best"))).to_have_attribute("aria-checked", "true")
+    expect(color.get_by_role("radio", name="Keep the real faces (recommended)")).to_be_checked()
+    shot("22-colorize-best")
+    color.get_by_role("button", name="Add Color").click()
+    expect(page.get_by_role("listitem").filter(has_text="Colorized")).to_have_count(2, timeout=60_000)
+    expect(page.locator(".version-message")).to_contain_text("Here's the AI version")
+    vs = api(f"/api/photos/{first}/versions")["versions"]
+    assert [v["label"] for v in vs][-2:] == ["Cleaned Up", "Colorized"], vs
+    assert vs[-1]["params"]["mode"] == "faithful" and vs[-1]["model"] == "Test Model", vs[-1]
+    assert vs[-2]["is_ai"] and not vs[-2]["shown"]
+    page.wait_for_timeout(400)
+    shot("23-ai-colorized")
+
 
 def remove_tree(path: Path) -> None:
     """Windows releases a killed process's files a moment after it exits."""
@@ -398,6 +458,10 @@ def main() -> int:
         os.environ,
         PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"),
         PHOTO_ARCHIVE_DEFAULT_ROOT=str(work / "default-location"),  # never the real default
+        PHOTO_ARCHIVE_AI_DIR=str(work / "ai"),
+        PHOTO_ARCHIVE_FAKE_GPU="nvidia:Test Card:12",
+        PHOTO_ARCHIVE_FAKE_RAM_GB="64",
+        PHOTO_ARCHIVE_SD_CLI=json.dumps([sys.executable, str(BACKEND / "tests" / "fake_sd.py")]),
     )
     if not (REAL_MODELS / "ddcolor_modelscope.onnx").is_file():
         from tests.fake_models import fake_colorizer

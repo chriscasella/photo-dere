@@ -179,7 +179,7 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .nav:disabled { opacity: 0.2; cursor: default; }
 
 /* Form controls */
-input[type="text"], input[type="search"], textarea {
+input[type="text"], input[type="search"], input[type="number"], input:not([type]), textarea {
   font: inherit;
   width: 100%;
   min-height: 46px;
@@ -358,7 +358,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
 .choice-list { display: grid; gap: 0.5rem; }
 .choice { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.7rem 0.9rem; border: 1px solid var(--border, #ccd); border-radius: 8px; cursor: pointer; }
 .choice.selected { border-color: var(--accent); background: #eef4f9; }
-.choice input { margin-top: 0.3rem; width: 1.1rem; height: 1.1rem; }
+.choice input { margin-top: 0.3rem; width: 1.1rem; height: 1.1rem; flex: none; }
+.choice > button { margin-left: auto; align-self: center; flex: none; }
 .choice > span { display: grid; gap: 0.15rem; }
 .segmented { display: flex; gap: 0.5rem; }
 .segmented .btn { flex: 1; }
@@ -373,3 +374,33 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); outline
 .safety-section p { margin: 0.3rem 0 0.6rem; }
 .safety-progress { display: grid; gap: 0.4rem; margin: 0.5rem 0; }
 .modal .actions.end { align-items: center; }
+
+/* Settings */
+.settings-dialog { width: min(760px, 100%); max-width: 760px; max-height: calc(100vh - 3rem); overflow-y: auto; position: relative; }
+.settings-section { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1rem; }
+.settings-section h3 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+.settings-section.advanced summary { cursor: pointer; font-weight: 600; padding: 0.3rem 0; }
+.settings-section.advanced[open] summary { margin-bottom: 0.6rem; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.8rem 0; }
+.facts dt { font-weight: 600; color: var(--muted); }
+.facts dd { margin: 0; }
+.pack-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem 1rem; margin: 0.8rem 0; background: #fbfaf8; }
+.pack-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.pack-card .actions { align-items: center; margin-top: 0.8rem; }
+.pill { display: inline-block; margin-left: 0.5rem; padding: 0 0.5rem; border-radius: 999px; background: #e2edf5; color: var(--accent); font-size: 0.8rem; font-weight: 600; vertical-align: middle; }
+.pill.ok { background: #e3f1e5; color: var(--ok); margin-left: 0; }
+.install-progress { display: grid; gap: 0.4rem; margin: 0.8rem 0; padding: 0.8rem 1rem; border-radius: var(--radius); background: #eef4f9; }
+.install-progress .progress { width: 100%; flex: none; }
+.confirm-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: grid; place-items: center; z-index: 30; padding: 1.5rem; }
+.confirm-overlay .modal ul { margin: 0.3rem 0 0.8rem; }
+.custom-model-form { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.4rem 1rem 1rem; margin: 0.6rem 0; }
+.custom-model-form input:not([type="checkbox"]), .custom-model-form select { width: 100%; }
+.file-pick { display: flex; gap: 0.5rem; align-items: center; font-weight: 400; }
+.file-row > span:first-child { display: block; margin-bottom: 0.35rem; }
+.form-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 0.75rem; }
+.form-grid .field span { display: block; margin-bottom: 0.35rem; }
+.check { display: flex; gap: 0.6rem; align-items: flex-start; margin-top: 0.9rem; font-size: 0.95rem; }
+.check input { margin-top: 0.3rem; }
+.prompt-editor { margin-top: 1.2rem; }
+.prompt-editor textarea { width: 100%; font-size: 0.9rem; }
+.prompt-editor .field > span { display: block; margin-bottom: 0.3rem; }

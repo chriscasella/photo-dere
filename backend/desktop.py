@@ -95,6 +95,12 @@ class NativeApi:
         )
         return list(result) if result else None
 
+    def pick_model_file(self):
+        result = webview.windows[0].create_file_dialog(
+            webview.OPEN_DIALOG, file_types=("AI model files (*.gguf;*.safetensors;*.ckpt;*.pt)", "All files (*.*)")
+        )
+        return result[0] if result else None
+
 
 def main() -> int:
     setup_logging()

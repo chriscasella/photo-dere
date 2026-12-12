@@ -15,3 +15,6 @@ dist/
 
 # Local dev data
 .devdata/
+
+# Exported AI models (hundreds of MB; produced by packaging/models/export_ddcolor.py)
+models/*.onnx

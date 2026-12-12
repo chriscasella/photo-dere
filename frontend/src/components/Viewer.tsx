@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   NO_EDITS,
+  aiApi,
+  type AiStatus,
   versionApi,
   versionPreviewUrl,
   versionThumbUrl,
@@ -11,6 +13,7 @@ import {
   type PhotoSummary,
   type Version,
 } from "../api";
+import ColorizeDialog from "./ColorizeDialog";
 import CompareView from "./CompareView";
 import DetailsPanel from "./DetailsPanel";
 import Editor from "./Editor";
@@ -46,6 +49,12 @@ export default function Viewer(props: Props) {
   const [editing, setEditing] = useState<{ base: number; initial: Version["params"] } | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [ai, setAi] = useState<AiStatus | null>(null);
+  const [colorizing, setColorizing] = useState<{ base: number; model?: string; strength?: number } | null>(null);
+
+  useEffect(() => {
+    aiApi.status().then(setAi, () => setAi(null));
+  }, []);
 
   useEffect(() => localStorage.setItem("showDetails", showDetails ? "1" : "0"), [showDetails]);
 
@@ -67,11 +76,13 @@ export default function Viewer(props: Props) {
   }, [loadVersions]);
 
   const current = versions.find((v) => v.id === viewing);
-  const original = versions.find((v) => v.id === 0);
+  // Each version is compared with what it was made from (usually the original scan).
+  const before = versions.find((v) => v.id === (current?.base ?? 0)) ?? versions.find((v) => v.id === 0);
+  const beforeLabel = before && before.id !== 0 ? `Before (${before.label})` : "Original scan";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editing || saving) return; // the editor handles its own keys
+      if (editing || saving || colorizing) return; // the editor and dialogs handle their own keys
       if (e.key === "Escape") {
         if (isTyping(e.target)) (e.target as HTMLElement).blur();
         else if (comparing) setComparing(false);
@@ -84,7 +95,7 @@ export default function Viewer(props: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, saving, comparing]);
+  }, [index, hasPrev, hasNext, onIndexChange, onClose, editing, saving, comparing, colorizing]);
 
   // Warm the cache for the neighbours so paging feels instant.
   useEffect(() => {
@@ -117,6 +128,40 @@ export default function Viewer(props: Props) {
         onVersionsChanged();
       } else {
         setMessage(`The edit couldn't be saved: ${job.error ?? "unknown problem"}`);
+      }
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  function startColorizing() {
+    if (!current) return;
+    // Trying another style starts again from the same photo, never from AI colours.
+    if (current.kind === "colorize") {
+      setColorizing({ base: current.base ?? 0, model: current.params?.model, strength: current.params?.strength });
+    } else {
+      setColorizing({ base: current.id });
+    }
+  }
+
+  async function runColorize(model: string, strength: number) {
+    if (!colorizing) return;
+    const { job_id } = await aiApi.colorize(photo.id, colorizing.base, model, strength);
+    setColorizing(null);
+    setMessage(null);
+    setSaving("Adding colour…");
+    try {
+      const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
+      if (job.status === "done" && job.result?.version_id) {
+        await loadVersions(job.result.version_id);
+        setComparing(true);
+        setMessage(
+          "Here's the AI-coloured version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.",
+        );
+      } else if (job.status === "cancelled") {
+        setMessage("Colorizing was stopped.");
+      } else {
+        setMessage(`The colour couldn't be added: ${job.error ?? "unknown problem"}`);
       }
     } finally {
       setSaving(null);
@@ -160,6 +205,11 @@ export default function Viewer(props: Props) {
           <button className="btn dark" disabled={!current || !!saving} onClick={startEditing}>
             ✎ Edit Photo
           </button>
+          {ai && ai.colorize.length > 0 && (
+            <button className="btn dark" disabled={!current || !!saving} onClick={startColorizing}>
+              🎨 Add Colour
+            </button>
+          )}
           <button className="btn dark" onClick={() => setShowDetails((s) => !s)}>
             {showDetails ? "Hide Details" : "Show Details"}
           </button>
@@ -172,9 +222,10 @@ export default function Viewer(props: Props) {
             <button className="nav prev" disabled={!hasPrev} onClick={() => onIndexChange(index - 1)} aria-label="Previous photo">‹</button>
             {comparing && current && viewing !== 0 ? (
               <CompareView
-                beforeSrc={versionPreviewUrl(photo.id, 0)}
+                beforeSrc={versionPreviewUrl(photo.id, before?.id ?? 0)}
                 afterSrc={versionPreviewUrl(photo.id, current.id)}
-                sameShape={Math.abs(ratio(current) - ratio(original)) < 0.02}
+                sameShape={Math.abs(ratio(current) - ratio(before)) < 0.02}
+                beforeLabel={beforeLabel}
               />
             ) : (
               src && <img key={src} src={src} alt={photo.title || photo.filename} />
@@ -214,7 +265,7 @@ export default function Viewer(props: Props) {
                 {message && <span className="version-message">{message}</span>}
                 {current && viewing !== 0 && (
                   <button className="btn dark" onClick={() => setComparing((c) => !c)}>
-                    {comparing ? "Stop Comparing" : "Compare with Original"}
+                    {comparing ? "Stop Comparing" : before && before.id !== 0 ? "Compare with Before" : "Compare with Original"}
                   </button>
                 )}
                 {current && !current.shown && (
@@ -233,6 +284,19 @@ export default function Viewer(props: Props) {
           <DetailsPanel photoId={photo.id} facets={props.facets} reloadKey={props.reloadKey} onSaved={props.onSaved} />
         )}
       </div>
+
+      {colorizing && ai && (
+        <ColorizeDialog
+          photoId={photo.id}
+          base={colorizing.base}
+          models={ai.colorize}
+          device={ai.device}
+          initialModel={colorizing.model}
+          initialStrength={colorizing.strength}
+          onStart={runColorize}
+          onClose={() => setColorizing(null)}
+        />
+      )}
 
       {editing && (
         <Editor

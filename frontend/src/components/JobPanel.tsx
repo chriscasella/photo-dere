@@ -44,7 +44,7 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
     return (
       <div className="job-row">
         <div className="job-text">
-          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : job.type === "edit" ? "Saving your edited photo" : "Adding photos"}</strong>
+          <strong>{job.status === "queued" ? "Waiting to start…" : job.cancel_requested ? "Stopping…" : job.type === "edit" ? "Saving your edited photo" : job.type === "colorize" ? "Adding colour with AI" : "Adding photos"}</strong>
           <span className="muted">{job.status === "running" ? job.message : ""}</span>
         </div>
         <div className="progress" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
@@ -66,6 +66,13 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
       : job.status === "cancelled"
         ? "Saving the edit was stopped. Nothing was changed."
         : `Saving the edited photo didn't work: ${job.error ?? "unknown problem"}`;
+    tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
+  } else if (job.type === "colorize") {
+    text = job.status === "done"
+      ? "An AI-coloured version was added. Open the photo to compare it with the original."
+      : job.status === "cancelled"
+        ? "Colorizing was stopped. Nothing was changed."
+        : `Adding colour didn't work: ${job.error ?? "unknown problem"}`;
     tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
   } else if (job.status === "done") {
     text = importSummary(r);

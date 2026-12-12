@@ -24,6 +24,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from playwright.sync_api import Page, expect, sync_playwright
 
 BACKEND = Path(__file__).resolve().parents[1]
+REAL_MODELS = BACKEND.parent / "models"
+sys.path.insert(0, str(BACKEND))
 PORT = 8799
 BASE = f"http://127.0.0.1:{PORT}"
 
@@ -169,6 +171,27 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_role("button", name="Save as New Version")).to_be_disabled()  # nothing changed yet
     page.get_by_role("button", name="Cancel").click()
 
+    # --- Colorize the edited version (fake model unless the real one is present)
+    edit_id = api("/api/photos/1/versions")["versions"][1]["id"]
+    page.get_by_role("button", name="🎨 Add Colour").click()
+    dialog = page.get_by_role("dialog", name="Add Colour with AI")
+    expect(dialog.get_by_role("radio", name="Natural")).to_be_checked()
+    expect(dialog.get_by_text("already has colour")).to_be_hidden()  # sepia counts as black and white
+    dialog.get_by_role("radio", name="Strong").click()
+    shot("08-colorize-dialog")
+    dialog.get_by_role("button", name="Add Colour").click()
+    expect(page.locator(".version-message")).to_contain_text("AI-coloured version", timeout=180_000)
+    expect(page.locator(".compare-side, .compare-slider")).to_be_visible()
+    versions = api("/api/photos/1/versions")["versions"]
+    assert [v["kind"] for v in versions] == ["original", "edit", "colorize"], versions
+    col = versions[2]
+    assert col["is_ai"] and not col["shown"] and col["base"] == edit_id, col
+    assert col["params"] == {"model": "ddcolor_modelscope", "strength": 1.3}, col
+    expect(page.get_by_role("listitem").filter(has_text="Colorized").locator(".ai-badge")).to_be_visible()
+    page.wait_for_timeout(500)
+    shot("09-colorized")
+    page.get_by_role("button", name="Stop Comparing").click()
+
     # --- Auto straighten on the crooked scan ------------------------------------
     page.keyboard.press("Escape")
     expect(page.locator(".viewer")).to_be_hidden()
@@ -179,7 +202,7 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     angle = float(page.get_by_label("Tilt").input_value())
     assert 3.4 <= abs(angle) <= 4.6, angle
     page.wait_for_timeout(600)
-    shot("08-straightened")
+    shot("10-straightened")
     page.get_by_role("button", name="Cancel").click()  # discards: confirm() auto-accepted
     page.keyboard.press("Escape")
 
@@ -198,11 +221,11 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_text("Updated 3 photos.")).to_be_visible()
     page.get_by_label("Search photos").fill("grandpa")
     expect(page.get_by_text("Showing 4 of 25 photos")).to_be_visible()
-    shot("09-search")
+    shot("11-search")
     page.get_by_role("button", name="Clear Search").first.click()
     page.locator(".btn.undo").click()
     expect(page.get_by_text("Undone: date and people on 3 photos")).to_be_visible()
-    shot("10-undone")
+    shot("12-undone")
 
 
 def main() -> int:
@@ -220,6 +243,12 @@ def main() -> int:
         PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"),
         PHOTO_ARCHIVE_DEFAULT_ROOT=str(work / "default-location"),  # never the real default
     )
+    if not (REAL_MODELS / "ddcolor_modelscope.onnx").is_file():
+        from tests.fake_models import fake_colorizer
+
+        (work / "models").mkdir()
+        fake_colorizer(work / "models" / "ddcolor_modelscope.onnx")
+        env["PHOTO_ARCHIVE_MODELS_DIR"] = str(work / "models")
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],
         cwd=BACKEND, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

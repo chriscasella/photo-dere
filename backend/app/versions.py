@@ -98,6 +98,7 @@ def list_versions(conn: sqlite3.Connection, photo_id: int) -> list[dict[str, Any
         "width": photo["width"],
         "height": photo["height"],
         "is_ai": False,
+        "model": None,
         "params": None,
         "base": None,
         "created_at": photo["imported_at"],
@@ -114,6 +115,7 @@ def list_versions(conn: sqlite3.Connection, photo_id: int) -> list[dict[str, Any
             "width": r["width"],
             "height": r["height"],
             "is_ai": bool(r["is_ai_generated"]),
+            "model": r["model_name"],
             "params": json.loads(r["parameters_json"] or "{}"),
             "base": r["parent_derivative_id"] or ORIGINAL,
             "created_at": r["created_at"],
@@ -189,36 +191,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@handler("edit")
-def run_edit(ctx: JobContext) -> dict:
-    archive = ctx.archive
-    photo_id = int(ctx.params["photo_id"])
-    base = int(ctx.params.get("base", ORIGINAL))
-    params = editing.EditParams.from_dict(ctx.params.get("edit"))
-
-    ctx.progress(0.05, "Opening the full-size photo…", force=True)
-    with archive.db() as conn:
-        photo = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-        if photo is None:
-            raise VersionNotFound(photo_id)
-        src = source_file(archive, conn, photo, base)
-    img, _ = imaging.load_rgb(src)
-
-    ctx.raise_if_cancelled()
-    ctx.progress(0.35, "Applying your changes…", force=True)
-    out = editing.render(img, params)
-    del img
-
-    ctx.raise_if_cancelled()
-    ctx.progress(0.7, "Saving the new version…", force=True)
+def save_derivative(archive: Archive, photo: sqlite3.Row, base: int, out: Image.Image,
+                    operation: str, params: dict[str, Any], *, model_name: str | None = None,
+                    model_version: str | None = None, show: bool = True) -> int:
+    """Store a rendered version: written beside the vault, moved into place
+    atomically, recorded, cached and tagged with the photo's details. `show`
+    makes it the version shown in the album. Returns the new version id."""
+    photo_id = int(photo["id"])
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    rel = f"derivatives/{photo['uuid']}/{stamp}-edit-{uuid.uuid4().hex[:6]}.jpg"
+    rel = f"derivatives/{photo['uuid']}/{stamp}-{operation}-{uuid.uuid4().hex[:6]}.jpg"
     dest = archive.path(rel)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".partial")
     out.save(tmp, format="JPEG", quality=95, subsampling=0, optimize=True)
     width, height = out.size
-    del out
 
     try:
         os.replace(tmp, dest)
@@ -229,19 +215,51 @@ def run_edit(ctx: JobContext) -> dict:
         with archive.db() as conn:
             cur = conn.execute(
                 "INSERT INTO derivatives (photo_id, parent_derivative_id, file_path, operation_type, "
-                "parameters_json, is_ai_generated, width, height, created_at) "
-                "VALUES (?, ?, ?, 'edit', ?, 0, ?, ?, ?)",
-                (photo_id, None if base == ORIGINAL else base, rel,
-                 json.dumps(params.to_dict()), width, height, _now()),
+                "parameters_json, is_ai_generated, model_name, model_version, width, height, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (photo_id, None if base == ORIGINAL else base, rel, operation, json.dumps(params),
+                 1 if model_name else 0, model_name, model_version, width, height, _now()),
             )
             deriv_id = int(cur.lastrowid)
-            conn.execute("UPDATE photos SET primary_derivative_id = ? WHERE id = ?", (deriv_id, photo_id))
+            if show:
+                conn.execute("UPDATE photos SET primary_derivative_id = ? WHERE id = ?", (deriv_id, photo_id))
     except BaseException:
         dest.unlink(missing_ok=True)  # never recorded, so nothing refers to it
         raise
 
-    ctx.progress(0.85, "Almost done…", force=True)
     imaging.build_display_cache(dest, deriv_preview_path(archive, deriv_id), deriv_thumb_path(archive, deriv_id))
     xmp.write_sidecars(archive, [photo_id])  # embeds the photo's details in the new file
+    return deriv_id
+
+
+def load_version(archive: Archive, photo_id: int, version_id: int) -> tuple[sqlite3.Row, Image.Image]:
+    """The photo row and the full-resolution pixels of one of its versions."""
+    with archive.db() as conn:
+        photo = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        if photo is None:
+            raise VersionNotFound(photo_id)
+        src = source_file(archive, conn, photo, version_id)
+    img, _ = imaging.load_rgb(src)
+    return photo, img
+
+
+@handler("edit")
+def run_edit(ctx: JobContext) -> dict:
+    archive = ctx.archive
+    photo_id = int(ctx.params["photo_id"])
+    base = int(ctx.params.get("base", ORIGINAL))
+    params = editing.EditParams.from_dict(ctx.params.get("edit"))
+
+    ctx.progress(0.05, "Opening the full-size photo…", force=True)
+    photo, img = load_version(archive, photo_id, base)
+
+    ctx.raise_if_cancelled()
+    ctx.progress(0.35, "Applying your changes…", force=True)
+    out = editing.render(img, params)
+    del img
+
+    ctx.raise_if_cancelled()
+    ctx.progress(0.7, "Saving the new version…", force=True)
+    deriv_id = save_derivative(archive, photo, base, out, "edit", params.to_dict())
     ctx.progress(1.0, "Saved", force=True)
     return {"photo_id": photo_id, "version_id": deriv_id}

@@ -6,3 +6,4 @@ numpy==2.2.1
 tifffile==2024.12.12
 imagecodecs==2024.12.30
 pywebview==5.3.2
+onnxruntime-directml==1.24.4

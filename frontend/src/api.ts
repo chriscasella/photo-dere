@@ -216,11 +216,37 @@ export interface Version {
   width: number | null;
   height: number | null;
   is_ai: boolean;
-  params: EditParams | null;
+  model: string | null;
+  params: (EditParams & ColorizeParams) | null;
   base: number | null;
   created_at: string;
   shown: boolean;
 }
+
+export interface ColorizeParams {
+  model?: string;
+  strength?: number;
+}
+
+export interface AiModel {
+  key: string;
+  title: string;
+  description: string;
+  name: string;
+}
+
+export interface AiStatus {
+  colorize: AiModel[];
+  device: string;
+}
+
+export const aiApi = {
+  status: () => request<AiStatus>("GET", "/api/ai"),
+  colorizeCheck: (photoId: number, base: number) =>
+    request<{ monochrome: boolean }>("GET", `/api/photos/${photoId}/colorize-check?base=${base}`),
+  colorize: (photoId: number, base: number, model: string, strength: number) =>
+    request<{ job_id: number }>("POST", `/api/photos/${photoId}/colorize`, { base, model, strength }),
+};
 
 export const versionApi = {
   list: (photoId: number) => request<{ versions: Version[] }>("GET", `/api/photos/${photoId}/versions`),

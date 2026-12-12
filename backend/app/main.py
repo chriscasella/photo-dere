@@ -16,6 +16,7 @@ import json
 from fastapi.responses import Response
 
 from . import __version__, editing, imaging, importer, jobs, metadata, versions, xmp  # noqa: F401  (importer/versions register job handlers)
+from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from .archive import Archive, ArchiveError, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -502,14 +503,70 @@ def save_edit(photo_id: int, req: EditRequest):
     p = _edit_params(req.params)
     if p.is_identity:
         raise HTTPException(400, "No changes have been made yet.")
-    if req.base != versions.ORIGINAL:
-        with archive.db() as conn:
-            try:
-                versions.get_derivative(conn, photo_id, req.base)
-            except versions.VersionNotFound:
-                raise HTTPException(404, "That version of the photo doesn't exist.")
+    _require_version(archive, photo_id, req.base)
     job_id = jobs.enqueue(
         archive, "edit", {"photo_id": photo_id, "base": req.base, "edit": p.to_dict()}, photo_id=photo_id
+    )
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+def _require_version(archive: Archive, photo_id: int, version_id: int) -> None:
+    if version_id != versions.ORIGINAL:
+        with archive.db() as conn:
+            try:
+                versions.get_derivative(conn, photo_id, version_id)
+            except versions.VersionNotFound:
+                raise HTTPException(404, "That version of the photo doesn't exist.")
+
+
+# --- AI ------------------------------------------------------------------------
+
+
+def _model_dict(m: ai_runtime.ModelInfo) -> dict:
+    return {"key": m.key, "title": m.title, "description": m.description, "name": m.name}
+
+
+@app.get("/api/ai")
+def ai_status():
+    """Which offline AI features are installed on this computer."""
+    return {
+        "colorize": [_model_dict(m) for m in ai_runtime.available("colorize")],
+        "device": ai_runtime.device_label(),
+    }
+
+
+@app.get("/api/photos/{photo_id}/colorize-check")
+def colorize_check(photo_id: int, base: int = 0):
+    """Whether the version is black and white (or sepia) and so suits colorizing."""
+    archive = require_archive()
+    row = _photo_row(archive, photo_id)
+    try:
+        with archive.db() as conn:
+            img = versions.base_preview(archive, conn, row, base)
+    except versions.VersionNotFound:
+        raise HTTPException(404, "That version of the photo doesn't exist.")
+    return {"monochrome": editing.is_toned_monochrome(img)}
+
+
+class ColorizeRequest(BaseModel):
+    base: int = 0
+    model: str = "ddcolor_modelscope"
+    strength: float = 1.0
+
+
+@app.post("/api/photos/{photo_id}/colorize")
+def start_colorize(photo_id: int, req: ColorizeRequest):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    if req.model not in {m.key for m in ai_runtime.available("colorize")}:
+        raise HTTPException(409, "That colorization model isn't installed on this computer.")
+    _require_version(archive, photo_id, req.base)
+    job_id = jobs.enqueue(
+        archive, "colorize",
+        {"photo_id": photo_id, "base": req.base, "model": req.model,
+         "strength": colorize.clamp_strength(req.strength)},
+        photo_id=photo_id,
     )
     state.runner.wake()
     return {"job_id": job_id}

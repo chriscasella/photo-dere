@@ -18,3 +18,6 @@ dist/
 
 # Exported AI models (hundreds of MB; produced by packaging/models/export_ddcolor.py)
 models/*.onnx
+
+# Installer inputs downloaded by scripts/fetch-redist.ps1
+packaging/redist/

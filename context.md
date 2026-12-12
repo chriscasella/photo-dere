@@ -19,7 +19,7 @@ A local-first Windows desktop application for archiving, describing, and restori
 2. **Non-Destructive Vault:** Original scans are copied into the vault and **never modified, overwritten, or deleted** by the app — not even their metadata. Vault files are marked read-only. All restorations, colorizations, and edits are saved as linked derivative files.
 3. **Future-Proof Metadata:** All user-entered metadata (titles, descriptions, fuzzy dates, people, places, tags) lives in SQLite **and** outside the database:
    * Next to each original: an **XMP sidecar** (`<name>.xmp`) — standard format readable by Lightroom, digiKam, etc.
-   * Embedded directly (EXIF/IPTC/XMP via ExifTool) in every derivative and every exported file.
+   * Embedded directly (XMP, plus the Windows EXIF Title/Comments/Tags/Date taken fields) in every derivative and every exported file, written natively by lossless JPEG segment splicing (no ExifTool needed).
    * If the app stops working in 20 years, the family history remains attached to the images.
 4. **Data Safety First:** Disk failure is the biggest risk to the archive. Built-in backup, integrity verification, and portable relative paths are v1 features, not stretch goals.
 5. **Graceful AI Execution:** AI jobs run in a persistent background queue (survives restarts), one at a time, with progress and cancel. The UI never freezes. Every AI feature must run acceptably on **CPU only**; GPU acceleration is a bonus when available.
@@ -39,7 +39,7 @@ A local-first Windows desktop application for archiving, describing, and restori
 ### Database & Metadata
 * `SQLite` (WAL mode, single file inside the archive folder). Plain SQL via `sqlite3` + small repository layer; no heavy ORM. Schema migrations via a simple versioned `migrations/` folder.
 * **XMP sidecars** are generated directly by the app (`app/xmp.py`, standard Dublin Core / Photoshop / IPTC fields plus an `fpa:` namespace for fuzzy dates and provenance) — no external tool needed.
-* **ExifTool** (Windows executable bundled with the app) driven via `PyExifTool` in `-stay_open` mode for embedding metadata inside derivative and exported image files.
+* **Metadata embedding:** native (no ExifTool): XMP and EXIF blocks are spliced into JPEGs without re-encoding; non-JPEG sources are exported as JPEG q95 with both blocks.
 
 ### AI & Image Processing (all offline, CPU-capable)
 **Runtime:** `onnxruntime-directml` — runs on CPU everywhere and auto-uses any DirectX 12 GPU (NVIDIA, AMD, or Intel integrated) when present. **No PyTorch/CUDA in the shipped app** (keeps the installer ~1–1.5 GB instead of 5+ GB and avoids driver issues). Models are converted to ONNX at build time.

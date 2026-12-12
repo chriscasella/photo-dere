@@ -97,8 +97,13 @@ def import_file(archive: Archive, src: Path) -> str:
         raise ImportFileError(f"Couldn't read the file ({e.strerror or e}).") from e
 
     with archive.db() as conn:
-        if conn.execute("SELECT 1 FROM photos WHERE sha256 = ?", (sha,)).fetchone():
-            return "duplicates"
+        existing = conn.execute("SELECT id, trashed_at FROM photos WHERE sha256 = ?", (sha,)).fetchone()
+        if existing:
+            if existing["trashed_at"] is None:
+                return "duplicates"
+            # Added again after being deleted: bring it back with its details.
+            conn.execute("UPDATE photos SET trashed_at = NULL WHERE id = ?", (existing["id"],))
+            return "imported"
 
     ext = src.suffix.lower()
     rel = f"originals/{sha[:2]}/{sha}{ext}"

@@ -31,6 +31,7 @@ interface Props {
   onSaved: (detail: PhotoDetail) => void;
   onUndo: () => void;
   onVersionsChanged: () => void;
+  onDelete: (photoId: number) => void;
 }
 
 const isTyping = (target: EventTarget | null) =>
@@ -234,6 +235,14 @@ export default function Viewer(props: Props) {
               🎨 Add Color
             </button>
           )}
+          <button
+            className="btn dark"
+            disabled={!!saving}
+            onClick={() => props.onDelete(photo.id)}
+            title="Move this photo to Recently Deleted. You can put it back later."
+          >
+            🗑 Delete
+          </button>
           <button className="btn dark" onClick={() => setShowDetails((s) => !s)}>
             {showDetails ? "Hide Details" : "Show Details"}
           </button>

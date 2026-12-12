@@ -83,6 +83,37 @@ def drag(page: Page, selector: str, dx: float, dy: float) -> None:
     page.mouse.up()
 
 
+COMPARE_GEOMETRY = """() => {
+  const box = (e) => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, bottom: b.bottom }; };
+  const one = (s) => { const e = document.querySelector(s); return e ? box(e) : null; };
+  return {
+    stage: one('.viewer-stage'), bar: one('.version-bar'), slider: !!document.querySelector('.compare-frame'),
+    imgs: [...document.querySelectorAll('.compare-area img')].map((i) => ({ ...box(i), ratio: i.naturalWidth / i.naturalHeight })),
+  };
+}"""
+
+# The window size in the screenshot where the slider pictures came out different sizes.
+SMALL_WINDOW = {"width": 1266, "height": 780}
+
+
+def assert_compare_fits(page: Page) -> None:
+    """Both pictures are inside the stage, undistorted, clear of the version
+    strip, and (for the slider) exactly on top of each other."""
+    page.wait_for_function("[...document.querySelectorAll('.compare-area img')].every(i => i.complete && i.naturalWidth)")
+    page.wait_for_timeout(150)  # let the size measurement settle
+    g = page.evaluate(COMPARE_GEOMETRY)
+    stage, bar, imgs = g["stage"], g["bar"], g["imgs"]
+    assert len(imgs) == 2, g
+    for im in imgs:
+        assert im["y"] >= stage["y"] - 1 and im["bottom"] <= stage["bottom"] + 1, ("outside the stage", g)
+        assert bar is None or im["bottom"] <= bar["y"] + 1, ("over the version strip", g)
+        assert abs(im["w"] / im["h"] - im["ratio"]) < 0.02, ("squashed", g)
+        assert im["h"] > 200, ("too small", g)
+    if g["slider"]:
+        a, b = imgs
+        assert all(abs(a[k] - b[k]) < 1 for k in ("x", "y", "w", "h")), ("slider pictures differ", g)
+
+
 def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     shot = lambda name: page.screenshot(path=shots / f"{name}.png")  # noqa: E731
     answers: list[str] = []
@@ -165,6 +196,10 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     assert abs(nat[0] - nat[1]) < 0.01, nat  # same proportions
     bb, ab = before.bounding_box(), after.bounding_box()
     assert abs(bb["width"] - ab["width"]) < 1 and abs(bb["height"] - ab["height"]) < 1, (bb, ab)
+    assert_compare_fits(page)
+    page.set_viewport_size(SMALL_WINDOW)
+    assert_compare_fits(page)
+    page.set_viewport_size({"width": 1440, "height": 900})
     page.wait_for_timeout(400)
     shot("07-compare")
     page.get_by_role("button", name="Stop Comparing").click()
@@ -192,11 +227,16 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     dialog.get_by_role("button", name="Add Color").click()
     expect(page.locator(".version-message")).to_contain_text("AI-colored version", timeout=180_000)
     expect(page.locator(".compare-side, .compare-slider")).to_be_visible()
+    assert_compare_fits(page)
+    page.set_viewport_size(SMALL_WINDOW)
+    assert_compare_fits(page)
+    shot("09b-colorized-small-window")
+    page.set_viewport_size({"width": 1440, "height": 900})
     versions = api("/api/photos/1/versions")["versions"]
     assert [v["kind"] for v in versions] == ["original", "edit", "colorize"], versions
     col = versions[2]
     assert col["is_ai"] and not col["shown"] and col["base"] == edit_id, col
-    assert col["params"] == {"model": "ddcolor_artistic", "strength": 1.3}, col
+    assert col["params"] == {"model": "ddcolor_modelscope", "strength": 1.3}, col
     expect(page.get_by_role("listitem").filter(has_text="Colorized").locator(".ai-badge")).to_be_visible()
     page.wait_for_timeout(500)
     shot("09-colorized")
@@ -297,6 +337,40 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_text("26 photos", exact=True)).to_be_visible(timeout=15_000)
     expect(page.locator('.tile[title="one more.jpg"]')).to_be_visible()
 
+    # --- Delete: Recently Deleted, put back, delete forever ----------------------
+    page.get_by_role("button", name="Select Photos").click()
+    page.locator(".tile").nth(0).click()
+    page.locator(".tile").nth(1).click()
+    page.get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_text("Moved 2 photos to Recently Deleted.")).to_be_visible()
+    expect(page.get_by_text("24 photos", exact=True)).to_be_hidden()  # still in select mode
+    page.get_by_role("button", name="Done Selecting").click()
+    expect(page.get_by_text("24 photos", exact=True)).to_be_visible()
+    shot("17-deleted")
+    page.get_by_role("button", name="Put Back").click()
+    expect(page.get_by_text("26 photos", exact=True)).to_be_visible()
+
+    one_more = next(p for p in api("/api/photos")["photos"] if p["filename"] == "one more.jpg")
+    original = data / "Family Archive (restored)" / "originals"
+    assert any(original.rglob(f"*{one_more['v'][:12]}*.jpg"))
+    page.locator('.tile[title="one more.jpg"]').click()
+    page.get_by_role("button", name="🗑 Delete").click()
+    expect(page.get_by_text("Moved 1 photo to Recently Deleted.")).to_be_visible()
+    expect(page.locator(".viewer")).to_be_visible()  # moved on to a neighbouring photo
+    page.keyboard.press("Escape")
+    expect(page.get_by_text("25 photos", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Recently Deleted (1)").click()
+    expect(page.get_by_role("heading", name="Recently Deleted")).to_be_visible()
+    page.locator('.tile[title="one more.jpg"]').click()
+    shot("18-recently-deleted")
+    page.get_by_role("button", name="Delete Forever…").click()  # confirm() auto-accepted
+    expect(page.get_by_text("Deleted 1 photo forever.")).to_be_visible()
+    expect(page.get_by_text("Nothing here")).to_be_visible()
+    assert not any(original.rglob(f"*{one_more['v'][:12]}*"))
+    page.get_by_role("button", name="← Back to All Photos").click()
+    expect(page.get_by_text("25 photos", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Recently Deleted (1)")).to_be_hidden()
+
 
 def remove_tree(path: Path) -> None:
     """Windows releases a killed process's files a moment after it exits."""
@@ -325,11 +399,11 @@ def main() -> int:
         PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"),
         PHOTO_ARCHIVE_DEFAULT_ROOT=str(work / "default-location"),  # never the real default
     )
-    if not (REAL_MODELS / "ddcolor_artistic.onnx").is_file():
+    if not (REAL_MODELS / "ddcolor_modelscope.onnx").is_file():
         from tests.fake_models import fake_colorizer
 
         (work / "models").mkdir()
-        fake_colorizer(work / "models" / "ddcolor_artistic.onnx")
+        fake_colorizer(work / "models" / "ddcolor_modelscope.onnx")
         env["PHOTO_ARCHIVE_MODELS_DIR"] = str(work / "models")
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],

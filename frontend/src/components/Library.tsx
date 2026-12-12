@@ -57,11 +57,17 @@ export default function Library({ info }: Props) {
   useEffect(refreshBackup, [refreshBackup]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // Photos the last toast reported as deleted, so it can offer to put them back.
+  const [toastDeleted, setToastDeleted] = useState<number[] | null>(null);
+  const [trashView, setTrashView] = useState(false);
   const anchor = useRef<number | null>(null);
 
   const reloadPhotos = useCallback(() => {
-    api.photos(sort, filters).then((r) => setPhotos(r.photos), (e: Error) => setError(e.message));
-  }, [sort, filters]);
+    (trashView ? api.trashedPhotos() : api.photos(sort, filters)).then(
+      (r) => setPhotos(r.photos),
+      (e: Error) => setError(e.message),
+    );
+  }, [sort, filters, trashView]);
 
   const refreshMeta = useCallback(() => {
     api.facets().then(setFacets, () => {});
@@ -83,13 +89,16 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     setSelected(new Set());
     anchor.current = null;
-  }, [filters, sort]);
+  }, [filters, sort, trashView]);
 
   useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 7000);
+    if (!toast) {
+      setToastDeleted(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setToast(null), toastDeleted ? 12000 : 7000);
     return () => window.clearTimeout(timer);
-  }, [toast]);
+  }, [toast, toastDeleted]);
 
   // Poll background jobs; refresh the grid as imports add photos.
   const lastReload = useRef(0);
@@ -132,11 +141,13 @@ export default function Library({ info }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selectMode && viewerIndex === null && !bulkOpen && !exportOpen) exitSelect();
+      if (e.key !== "Escape" || viewerIndex !== null || bulkOpen || exportOpen) return;
+      if (trashView) openTrash(false);
+      else if (selectMode) exitSelect();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectMode, viewerIndex, bulkOpen, exportOpen]);
+  }, [selectMode, viewerIndex, bulkOpen, exportOpen, trashView]);
 
   async function startImport(paths: string[] | null) {
     if (!paths) return;
@@ -208,6 +219,74 @@ export default function Library({ info }: Props) {
     [refreshMeta],
   );
 
+  const plural = (n: number) => `${n.toLocaleString()} ${n === 1 ? "photo" : "photos"}`;
+
+  function notify(text: string, deleted: number[] | null = null) {
+    setToast(text);
+    setToastDeleted(deleted);
+  }
+
+  /** Delete moves photos to Recently Deleted; nothing leaves the disk. */
+  async function deletePhotos(ids: number[]) {
+    if (ids.length === 0) return;
+    try {
+      const { count } = await api.deletePhotos(ids);
+      const gone = new Set(ids);
+      setPhotos((ps) => ps && ps.filter((p) => !gone.has(p.id)));
+      setSelected(new Set());
+      notify(`Moved ${plural(count)} to Recently Deleted.`, ids);
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function putBack(ids: number[]) {
+    try {
+      const { count } = await api.putBack(ids);
+      setSelected(new Set());
+      notify(`Put back ${plural(count)} in the album.`);
+      reloadPhotos();
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function deleteForever(ids: number[]) {
+    const n = plural(ids.length);
+    const ok = window.confirm(
+      `Delete ${n} forever?\n\nThe original ${ids.length === 1 ? "scan" : "scans"}, every edited or colorized version, ` +
+        "and all the details you added will be removed from the archive. This can't be undone.\n\n" +
+        "(A copy stays on your backup drive if you backed up before deleting.)",
+    );
+    if (!ok) return;
+    try {
+      const { count } = await api.deleteForever(ids);
+      setSelected(new Set());
+      notify(`Deleted ${plural(count)} forever.`);
+      reloadPhotos();
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function openTrash(open: boolean) {
+    setPhotos(null);
+    setViewerIndex(null);
+    setTrashView(open);
+    setSelectMode(open);
+    setSelected(new Set());
+  }
+
+  // Deleting from the viewer moves on to the next photo, like a slideshow.
+  async function deleteFromViewer(id: number) {
+    const remaining = (photos?.length ?? 1) - 1;
+    await deletePhotos([id]);
+    setViewerIndex((i) => (i === null || remaining <= 0 ? null : Math.min(i, remaining - 1)));
+  }
+
   const closeViewer = useCallback(() => {
     setViewerIndex(null);
     reloadPhotos(); // edits may change what matches the current filters
@@ -228,8 +307,13 @@ export default function Library({ info }: Props) {
     <div className="library">
       <header className="toolbar">
         <div className="toolbar-title">
-          <h1>Family Photo Archive</h1>
+          <h1>{trashView ? "Recently Deleted" : "Family Photo Archive"}</h1>
         </div>
+        {trashView ? (
+          <div className="toolbar-controls">
+            <button className="btn primary" onClick={() => openTrash(false)}>← Back to All Photos</button>
+          </div>
+        ) : (
         <div className="toolbar-controls">
           {lastChange && (
             <button className="btn undo" onClick={undo} title="Undo the most recent change to photo details">
@@ -253,8 +337,15 @@ export default function Library({ info }: Props) {
           <button className="btn" onClick={addFiles}>Add Photos…</button>
           <button className="btn primary" onClick={addFolder}>Add a Folder…</button>
         </div>
+        )}
       </header>
 
+      {trashView ? (
+        <div className="filterbar trash-note">
+          Photos here are hidden from the album, but nothing has been removed yet. Put them back any
+          time, or delete them forever to remove their files from the archive.
+        </div>
+      ) : (
       <div className="filterbar">
         <input
           type="search"
@@ -313,9 +404,25 @@ export default function Library({ info }: Props) {
         </select>
         {filtering && <button className="btn small" onClick={clearFilters}>Clear Search</button>}
       </div>
+      )}
 
       <div className="countbar">
-        {selectMode ? (
+        {trashView ? (
+          <>
+            <strong>{selected.size.toLocaleString()} selected</strong>
+            <button className="btn small" disabled={count === 0} onClick={() => setSelected(new Set(photos?.map((p) => p.id)))}>
+              Select All {count.toLocaleString()}
+            </button>
+            {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
+            <span className="filler" />
+            <button className="btn" disabled={selected.size === 0} onClick={() => putBack([...selected])}>
+              Put Back
+            </button>
+            <button className="btn danger" disabled={selected.size === 0} onClick={() => deleteForever([...selected])}>
+              Delete Forever…
+            </button>
+          </>
+        ) : selectMode ? (
           <>
             <strong>{selected.size.toLocaleString()} selected</strong>
             <span className="muted">Click photos to select them. Hold Shift to select a range.</span>
@@ -324,6 +431,9 @@ export default function Library({ info }: Props) {
             </button>
             {selected.size > 0 && <button className="btn small" onClick={() => setSelected(new Set())}>Clear</button>}
             <span className="filler" />
+            <button className="btn" disabled={selected.size === 0} onClick={() => deletePhotos([...selected])}>
+              Delete
+            </button>
             <button className="btn" disabled={selected.size === 0} onClick={() => setExportOpen(true)}>
               Export Selected…
             </button>
@@ -341,6 +451,11 @@ export default function Library({ info }: Props) {
         {!selectMode && (
           <>
             <span className="filler" />
+            {!!facets?.trashed && (
+              <button className="btn small" onClick={() => openTrash(true)}>
+                Recently Deleted ({facets.trashed.toLocaleString()})
+              </button>
+            )}
             <label className="inline-field">
               Order
               <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
@@ -383,6 +498,16 @@ export default function Library({ info }: Props) {
 
       {photos === null ? (
         <div className="center-fill muted">Loading photos…</div>
+      ) : photos.length === 0 && trashView ? (
+        <div className="center-fill">
+          <div className="empty">
+            <h2>Nothing here</h2>
+            <p className="lead">
+              When you delete photos they wait here, so you can put them back if you change your mind.
+            </p>
+            <button className="btn primary large" onClick={() => openTrash(false)}>Back to All Photos</button>
+          </div>
+        </div>
       ) : photos.length === 0 && filtering ? (
         <div className="center-fill">
           <div className="empty">
@@ -420,7 +545,9 @@ export default function Library({ info }: Props) {
       {toast && (
         <div className="toast" role="status">
           <span>{toast}</span>
-          {lastChange && !toast.startsWith("Undone") && (
+          {toastDeleted ? (
+            <button className="btn small" onClick={() => { setToast(null); void putBack(toastDeleted); }}>Put Back</button>
+          ) : lastChange && toast.startsWith("Updated") && (
             <button className="btn small" onClick={() => { setToast(null); void undo(); }}>Undo</button>
           )}
           <button className="btn small" onClick={() => setToast(null)}>OK</button>
@@ -470,6 +597,7 @@ export default function Library({ info }: Props) {
           onSaved={onSaved}
           onUndo={undo}
           onVersionsChanged={reloadPhotos}
+          onDelete={deleteFromViewer}
         />
       )}
     </div>

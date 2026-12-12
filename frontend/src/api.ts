@@ -91,6 +91,7 @@ export interface Facets {
   places: { name: string; count: number }[];
   decades: { decade: number; count: number }[];
   total: number;
+  trashed: number;
   missing: { date: number; story: number; flagged: number; people: number };
 }
 
@@ -170,6 +171,10 @@ export const api = {
   dismissJob: (id: number) => request("POST", `/api/jobs/${id}/dismiss`),
   photos: (sort: SortOrder, filters: Filters = NO_FILTERS) =>
     request<{ photos: PhotoSummary[] }>("GET", `/api/photos?${photoQuery(sort, filters)}`),
+  trashedPhotos: () => request<{ photos: PhotoSummary[] }>("GET", "/api/photos?trashed=true"),
+  deletePhotos: (ids: number[]) => request<{ count: number }>("POST", "/api/photos/delete", { ids }),
+  putBack: (ids: number[]) => request<{ count: number }>("POST", "/api/photos/put-back", { ids }),
+  deleteForever: (ids: number[]) => request<{ count: number }>("POST", "/api/photos/delete-forever", { ids }),
   photo: (id: number) => request<PhotoDetail>("GET", `/api/photos/${id}`),
   updatePhoto: (id: number, changes: PhotoUpdate) => request<PhotoDetail>("PATCH", `/api/photos/${id}`, changes),
   bulkEdit: (edit: BulkEdit) => request<{ changed: number }>("POST", "/api/photos/bulk", edit),

@@ -123,7 +123,7 @@ def run_colorize(ctx: JobContext) -> dict:
     archive = ctx.archive
     photo_id = int(ctx.params["photo_id"])
     base = int(ctx.params.get("base", versions.ORIGINAL))
-    key = str(ctx.params.get("model") or "ddcolor_artistic")
+    key = str(ctx.params.get("model") or runtime.default_model("colorize") or "")
     strength = clamp_strength(ctx.params.get("strength", 1.0))
     info = runtime.MODELS.get(key)
     if info is None or info.task != "colorize":

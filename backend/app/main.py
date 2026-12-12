@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from . import __version__, editing, imaging, importer, jobs, metadata, versions, xmp  # noqa: F401  (importer/versions register job handlers)
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
+from . import trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -198,9 +199,12 @@ def list_photos(
     tag: int | None = None,
     decade: int | None = None,
     missing: str = "",
+    trashed: bool = False,
 ):
     order = _SORTS.get(sort, _SORTS["imported"])
-    where = ["p.trashed_at IS NULL", "p.is_back_scan = 0"]
+    if trashed:
+        order = f"p.trashed_at DESC, {order}"
+    where = ["p.trashed_at IS NOT NULL" if trashed else "p.trashed_at IS NULL", "p.is_back_scan = 0"]
     args: list = []
     if match := _fts_query(q):
         where.append("p.id IN (SELECT rowid FROM photos_fts WHERE photos_fts MATCH ?)")
@@ -317,6 +321,29 @@ def bulk_edit(req: BulkEdit):
     return {"changed": len(changed)}
 
 
+class PhotoIds(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/photos/delete")
+def delete_photos(req: PhotoIds):
+    """Move photos to Recently Deleted. Nothing is removed from disk."""
+    with require_archive().db() as conn:
+        return {"count": trash.move_to_trash(conn, req.ids)}
+
+
+@app.post("/api/photos/put-back")
+def put_back_photos(req: PhotoIds):
+    with require_archive().db() as conn:
+        return {"count": trash.put_back(conn, req.ids)}
+
+
+@app.post("/api/photos/delete-forever")
+def delete_photos_forever(req: PhotoIds):
+    """Remove photos from Recently Deleted for good, files included."""
+    return {"count": trash.delete_forever(require_archive(), req.ids)}
+
+
 @app.get("/api/dates/parse")
 def parse_date_text(text: str = ""):
     return describe_text(text)
@@ -370,6 +397,7 @@ def facets():
             "SUM(id NOT IN (SELECT photo_id FROM photo_persons)) "
             f"FROM photos p WHERE {live}"
         ).fetchone()
+        trashed = trash.trashed_count(conn)
     decades: dict[int, int] = {}
     for start, end in spans:
         for d in range(int(start) // 10 * 10, int(end) // 10 * 10 + 1, 10):
@@ -380,6 +408,7 @@ def facets():
         "places": [{"name": r["location"], "count": r["n"]} for r in places],
         "decades": [{"decade": d, "count": n} for d, n in sorted(decades.items())],
         "total": missing[0],
+        "trashed": trashed,
         "missing": {
             "date": missing[1] or 0,
             "story": missing[2] or 0,
@@ -553,7 +582,7 @@ def colorize_check(photo_id: int, base: int = 0):
 
 class ColorizeRequest(BaseModel):
     base: int = 0
-    model: str = "ddcolor_artistic"
+    model: str = ""  # empty: the default style
     strength: float = 1.0
 
 
@@ -561,6 +590,7 @@ class ColorizeRequest(BaseModel):
 def start_colorize(photo_id: int, req: ColorizeRequest):
     archive = require_archive()
     _photo_row(archive, photo_id)
+    req.model = req.model or ai_runtime.default_model("colorize") or ""
     if req.model not in {m.key for m in ai_runtime.available("colorize")}:
         raise HTTPException(409, "That colorization model isn't installed on this computer.")
     _require_version(archive, photo_id, req.base)

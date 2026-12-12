@@ -35,20 +35,28 @@ class ModelInfo:
     source: str
 
 
+# The first installed model of a task is the default. On real family scans the
+# modelscope weights give believable greens, skies and skin tones, while the
+# artistic weights often leave old photos looking barely tinted (sepia-like).
 MODELS: dict[str, ModelInfo] = {m.key: m for m in [
     ModelInfo(
-        key="ddcolor_artistic", task="colorize", file="ddcolor_artistic.onnx",
-        title="Natural", description="Realistic, gentle colors with fewer odd patches. Best for most photos.",
-        name="DDColor (artistic)", version="1.0", license="Apache-2.0",
-        source="https://huggingface.co/piddnad/ddcolor_artistic",
-    ),
-    ModelInfo(
         key="ddcolor_modelscope", task="colorize", file="ddcolor_modelscope.onnx",
-        title="Vivid", description="Brighter, bolder colors. Worth a try if Natural looks flat.",
+        title="Natural", description="Believable everyday colors: skin, grass, sky, clothing. Best for most photos.",
         name="DDColor (modelscope)", version="1.0", license="Apache-2.0",
         source="https://huggingface.co/piddnad/ddcolor_modelscope",
     ),
+    ModelInfo(
+        key="ddcolor_artistic", task="colorize", file="ddcolor_artistic.onnx",
+        title="Soft", description="Faint, muted color. Try it if Natural looks too strong.",
+        name="DDColor (artistic)", version="1.0", license="Apache-2.0",
+        source="https://huggingface.co/piddnad/ddcolor_artistic",
+    ),
 ]}
+
+
+def default_model(task: str) -> str | None:
+    found = available(task)
+    return found[0].key if found else None
 
 
 class ModelUnavailable(RuntimeError):

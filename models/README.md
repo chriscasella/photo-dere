@@ -8,8 +8,8 @@ so speed and memory are unchanged and output differs by at most 1/255 per pixel)
 
 | File | Source weights | Shown in the app as |
 | --- | --- | --- |
-| `ddcolor_artistic.onnx` | huggingface.co/piddnad/ddcolor_artistic | Natural (default) |
-| `ddcolor_modelscope.onnx` | huggingface.co/piddnad/ddcolor_modelscope | Vivid |
+| `ddcolor_artistic.onnx` | huggingface.co/piddnad/ddcolor_artistic | Soft |
+| `ddcolor_modelscope.onnx` | huggingface.co/piddnad/ddcolor_modelscope | Natural (default) |
 
 A feature whose model file is missing is hidden in the app.
 

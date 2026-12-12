@@ -157,8 +157,7 @@ def run_find_faces(ctx: JobContext) -> dict:
             with ctx.archive.db() as conn:
                 row = conn.execute(_unscanned_query("LIMIT 1")).fetchone()
                 # Step aside for anything someone asked for meanwhile, then carry on.
-                waiting = conn.execute("SELECT 1 FROM jobs WHERE status = 'queued' AND type != ? LIMIT 1",
-                                       (JOB,)).fetchone()
+                waiting = jobs.someone_waiting(conn)
             if row is None:
                 break
             ctx.raise_if_cancelled()

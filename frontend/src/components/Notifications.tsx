@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Download, HardDrive, Images, ScanFace, ShieldCheck, Upload, Circle, type LucideIcon } from "lucide-react";
+import { Bell, Download, HardDrive, Images, Mountain, ScanFace, ShieldCheck, Upload, Circle, type LucideIcon } from "lucide-react";
 import { isActive, safetyApi, versionThumbUrl, type ImportResult, type Job } from "../api";
 
 const RUNNING_LABEL: Record<string, string> = {
@@ -12,6 +12,7 @@ const RUNNING_LABEL: Record<string, string> = {
   export: "Exporting photos",
   rebuild_cache: "Preparing photos for viewing",
   find_faces: "Looking for faces",
+  look_at_places: "Looking at places",
 };
 
 const ICON: Record<string, LucideIcon> = {
@@ -21,10 +22,11 @@ const ICON: Record<string, LucideIcon> = {
   export: Upload,
   rebuild_cache: Images,
   find_faces: ScanFace,
+  look_at_places: Mountain,
 };
 
 /** Housekeeping the app starts by itself: listed, but never counted as new or announced. */
-export const isQuiet = (job: Job) => (job.type === "rebuild_cache" || job.type === "find_faces") && job.status !== "failed";
+export const isQuiet = (job: Job) => ["rebuild_cache", "find_faces", "look_at_places"].includes(job.type) && job.status !== "failed";
 
 export type Tone = "ok" | "warn" | "bad";
 
@@ -106,6 +108,9 @@ export function describe(job: Job): { text: string; tone: Tone } {
         return { text: found ? `Found ${plural(found, "face", "faces")} in ${plural(r?.photos ?? 0, "photo", "photos")}. See them under People.` : "Finished looking for faces.", tone: "ok" };
       }
       return outcome("", "Looking for faces was stopped. Start it again from People.", "Looking for faces didn't finish");
+    case "look_at_places":
+      if (s === "done") return { text: "Finished looking at places. See suggestions under Map, Places.", tone: "ok" };
+      return outcome("", "Looking at places was stopped. Start it again from Map, Places.", "Looking at places didn't finish");
     case "rebuild_cache":
       return s === "failed"
         ? { text: "Some photos couldn't be prepared for viewing.", tone: "warn" }

@@ -28,6 +28,7 @@ import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
 import MapView from "./MapView";
 import PeopleView from "./PeopleView";
+import PlacesView from "./PlacesView";
 import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
 import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
@@ -61,6 +62,7 @@ const plural = (n: number) => `${n.toLocaleString()} ${n === 1 ? "photo" : "phot
 
 export default function Library({ info }: Props) {
   const [view, setView] = useState<View>("photos");
+  const [mapTab, setMapTab] = useState<"map" | "places">("map");
   const [photos, setPhotos] = useState<PhotoSummary[] | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [facets, setFacets] = useState<Facets | null>(null);
@@ -494,6 +496,15 @@ export default function Library({ info }: Props) {
     return (
       <div className="topbar">
         {view === "photos" ? searchBox : <h1>{titles[view]}</h1>}
+        {view === "map" && (
+          <div className="segmented map-tabs" role="group" aria-label="Show">
+            {(["map", "places"] as const).map((t) => (
+              <button key={t} className={`btn${mapTab === t ? " active" : ""}`} aria-pressed={mapTab === t} onClick={() => setMapTab(t)}>
+                {t === "map" ? "On the map" : "Places"}
+              </button>
+            ))}
+          </div>
+        )}
         <span className="spacer" />
         {!trashView && undoButton}
         {notifications}
@@ -609,6 +620,23 @@ export default function Library({ info }: Props) {
           </div>
         );
       case "map":
+        if (mapTab === "places") {
+          return (
+            <PlacesView
+              facets={facets}
+              onOpenPlace={(name) => goTo("photos", { q: name, person: null, decade: null, tag: null })}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onPlaced={(summary) => {
+                refreshMeta();
+                if (summary) {
+                  setToast(summary);
+                  setToastDeleted(null);
+                  setToastOpen(null);
+                }
+              }}
+            />
+          );
+        }
         return (
           <MapView
             facets={facets}

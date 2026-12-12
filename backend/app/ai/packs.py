@@ -159,7 +159,23 @@ FACES = Pack(
     )],
     needs_engine=False,
 )
-PACKS = {RESTORATION.key: RESTORATION, FACES.key: FACES}
+PLACES = Pack(
+    key="places",
+    title="Places",
+    description=("Spots photos that look like they were taken in the same place, such as the same house, "
+                 "yard or beach, so a place you've named can be suggested for other photos. Photos from "
+                 "the same folder or the same day are suggested even without it."),
+    license="DINOv2: Apache-2.0 (Meta)",
+    sources=["huggingface.co/onnx-community/dinov2-with-registers-small (DINOv2)"],
+    variants=[PackVariant(
+        "standard", "Standard", "Recognizes places that look alike.",
+        only=(PackFile("dinov2-with-registers-small.onnx",
+                       "https://huggingface.co/onnx-community/dinov2-with-registers-small/resolve/main/onnx/model.onnx",
+                       "815e440d222e60294bb5b165491c4760e7f08dc7ecd2488a5450e93d50887efe", 88522426),),
+    )],
+    needs_engine=False,
+)
+PACKS = {RESTORATION.key: RESTORATION, FACES.key: FACES, PLACES.key: PLACES}
 
 # Called (with the pack's key) after a pack finishes installing.
 on_installed: list[Callable[[str], None]] = []

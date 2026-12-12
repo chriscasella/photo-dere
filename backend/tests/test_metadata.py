@@ -169,6 +169,7 @@ def test_v1_archive_is_migrated_with_backup(tmp_path, scans):
         "ALTER TABLE photos DROP COLUMN place_lon; ALTER TABLE photos DROP COLUMN place_precision;"
         "DROP TABLE face_rejections; DROP TABLE face_scans;"
         "ALTER TABLE face_tags DROP COLUMN score; ALTER TABLE face_tags DROP COLUMN ignored;"
+        "DROP TABLE place_rejections; DROP TABLE photo_scenes;"
         "PRAGMA user_version = 1;"
     )
     conn.close()

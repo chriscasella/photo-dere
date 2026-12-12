@@ -213,4 +213,9 @@ def run_import(ctx: JobContext) -> dict:
             facematch.ensure_scan(ctx.archive)  # the runner picks it up next
         except Exception:  # noqa: BLE001
             log.exception("Couldn't start looking for faces")
+        from . import placematch
+        try:
+            placematch.ensure_scan(ctx.archive)
+        except Exception:  # noqa: BLE001
+            log.exception("Couldn't start looking at places")
     return stats

@@ -20,7 +20,7 @@ from . import __version__, editing, imaging, importer, jobs, metadata, versions,
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
-from . import config, facematch, places, trash
+from . import config, facematch, placematch, places, trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI):
     state.load_from_config()
     state.runner.start()
     _look_for_faces()
+    _look_at_places()
     try:
         yield
     finally:
@@ -59,7 +60,17 @@ def _look_for_faces(*_: object) -> None:
         log.exception("Couldn't start looking for faces")
 
 
+def _look_at_places(*_: object) -> None:
+    """Start looking at photos for place hints (copies always; looks with the Places pack)."""
+    try:
+        if placematch.ensure_scan(state.archive):
+            state.runner.wake()
+    except Exception:  # noqa: BLE001  (never stop the app over this)
+        log.exception("Couldn't start looking at places")
+
+
 ai_packs.on_installed.append(lambda key: key == ai_packs.FACES.key and _look_for_faces())
+ai_packs.on_installed.append(lambda key: key == ai_packs.PLACES.key and _look_at_places())
 
 
 @app.middleware("http")
@@ -133,6 +144,7 @@ def choose_archive(req: ArchiveRequest):
         raise HTTPException(400, f"That folder couldn't be used ({e.strerror or e}). Please choose a different location.")
     state.set_archive(archive)
     _look_for_faces()
+    _look_at_places()
     return get_state()
 
 
@@ -660,6 +672,76 @@ class IgnoreFace(BaseModel):
 @app.post("/api/faces/{face_id}/ignore")
 def ignore_face(face_id: int, req: IgnoreFace):
     facematch.ignore_face(require_archive(), face_id, req.ignored)
+    return {"ok": True}
+
+
+# --- Suggesting places ------------------------------------------------------------
+
+
+@app.get("/api/places/known")
+def places_overview():
+    return placematch.overview(require_archive())
+
+
+@app.post("/api/places/scan")
+def places_scan():
+    job_id = placematch.ensure_scan(require_archive())
+    if job_id:
+        state.runner.wake()
+    return {"job_id": job_id}
+
+
+@app.get("/api/places/groups")
+def places_groups():
+    return {"groups": placematch.groups(require_archive())}
+
+
+@app.get("/api/places/suggestions")
+def place_suggestions(key: str):
+    try:
+        return placematch.suggestions(require_archive(), key)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/photos/{photo_id}/place-suggestion")
+def photo_place_suggestion(photo_id: int):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    return {"suggestion": placematch.photo_suggestion(archive, photo_id)}
+
+
+class ApplyPlace(BaseModel):
+    photo_ids: list[int]
+    name: str
+    place: dict | None = None        # {lat, lon, precision}; left out: the place's spot, if it has one
+    rejected_ids: list[int] = []     # unticked: not taken there
+    rejected_key: str | None = None  # the suggested place they're not at (the name's own place if left out)
+
+
+@app.post("/api/places/apply")
+def apply_place(req: ApplyPlace):
+    archive = require_archive()
+    if not req.photo_ids and not req.rejected_ids:
+        raise HTTPException(400, "No photos were chosen.")
+    try:
+        changed = placematch.apply_place(archive, req.photo_ids, req.name, req.place, req.rejected_ids,
+                                         req.rejected_key)
+    except (ValueError, places.PlaceError) as e:
+        raise HTTPException(400, str(e))
+    xmp.write_sidecars(archive, changed)
+    return {"changed": len(changed), "photo_ids": changed}
+
+
+class RejectPlace(BaseModel):
+    key: str
+
+
+@app.post("/api/photos/{photo_id}/reject-place")
+def reject_place(photo_id: int, req: RejectPlace):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    placematch.reject(archive, photo_id, req.key)
     return {"ok": True}
 
 

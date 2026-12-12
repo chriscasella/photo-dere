@@ -18,6 +18,8 @@ interface Props {
 
 const ENGINE_ONLY = "engine";
 const FACES = "faces";
+const PLACES = "places";
+const LOCAL = [FACES, PLACES]; // small packs that run on the processor, no engine
 
 /** Settings: currently everything about the optional AI photo tools. */
 export default function SettingsDialog({ onClose, onChanged }: Props) {
@@ -97,6 +99,8 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
 
   const anyInstalled = s.packs.some((p) => p.installed && p.needs_engine);
   const facesPack = s.packs.find((p) => p.key === FACES);
+  const placesPack = s.packs.find((p) => p.key === PLACES);
+  const localTask = LOCAL.includes(s.task.pack ?? "");
   const packCard = (pack: PackInfo) => (
     <PackCard
       key={pack.key}
@@ -107,7 +111,9 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
       onDownload={(v) => setConfirming({ pack: pack.key, variant: v })}
       onFolder={(v) => installFromFolder(pack.key, v)}
       onRemove={() => {
-        const keep = pack.key === FACES ? "Names you've already confirmed stay on your photos." : "Versions you already made stay in your archive.";
+        const keep = pack.key === FACES ? "Names you've already confirmed stay on your photos."
+          : pack.key === PLACES ? "Places you've already confirmed stay on your photos."
+            : "Versions you already made stay in your archive.";
         if (window.confirm(`Remove the ${pack.title} pack? This frees ${gigabytes(pack.variants.find((v) => v.key === pack.installed)?.disk_bytes ?? 0)}. ${keep}`)) {
           void act(() => aiSettingsApi.remove(pack.key));
         }
@@ -168,9 +174,9 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
 
           {s.packs.filter((p) => p.needs_engine).map(packCard)}
 
-          {s.task.running && s.task.pack !== FACES && installProgress}
-          {!s.task.running && s.task.pack !== FACES && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
-          {!s.task.running && s.task.finished && s.task.pack !== FACES && anyInstalled && (
+          {s.task.running && !localTask && installProgress}
+          {!s.task.running && !localTask && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
+          {!s.task.running && s.task.finished && !localTask && anyInstalled && (
             <p className="field-hint ok" role="status">
               Installed. Open a photo and choose ✨ Restore or 🎨 Add Color to try it.
             </p>
@@ -184,15 +190,21 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
           </p>
         </section>
 
-        {facesPack && (
+        {(facesPack || placesPack) && (
           <section className="settings-section">
-            <h3>Faces</h3>
-            {packCard(facesPack)}
-            {s.task.running && s.task.pack === FACES && installProgress}
-            {!s.task.running && s.task.pack === FACES && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
-            {!s.task.running && s.task.pack === FACES && s.task.finished && facesPack.installed && (
+            <h3>Faces and places</h3>
+            {facesPack && packCard(facesPack)}
+            {placesPack && packCard(placesPack)}
+            {s.task.running && localTask && installProgress}
+            {!s.task.running && localTask && s.task.error && <p className="error" role="alert">{s.task.error}</p>}
+            {!s.task.running && s.task.pack === FACES && s.task.finished && facesPack?.installed && (
               <p className="field-hint ok" role="status">
                 Installed. The app is now looking for faces in your photos. Open People to name them.
+              </p>
+            )}
+            {!s.task.running && s.task.pack === PLACES && s.task.finished && placesPack?.installed && (
+              <p className="field-hint ok" role="status">
+                Installed. The app is now looking at your photos. Open Map, then Places, to see suggestions.
               </p>
             )}
           </section>

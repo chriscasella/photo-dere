@@ -63,6 +63,17 @@ class JobContext:
 Handler = Callable[[JobContext], dict[str, Any] | None]
 HANDLERS: dict[str, Handler] = {}
 
+# Long scans that run by themselves in the background. They step aside for any
+# other job someone asks for, but not for each other (or they'd take turns forever).
+BACKGROUND = ("find_faces", "look_at_places")
+
+
+def someone_waiting(conn: Any) -> bool:
+    """Whether a job someone asked for is queued behind a background scan."""
+    marks = ",".join("?" * len(BACKGROUND))
+    return conn.execute(f"SELECT 1 FROM jobs WHERE status = 'queued' AND type NOT IN ({marks}) LIMIT 1",
+                        BACKGROUND).fetchone() is not None
+
 
 def handler(job_type: str) -> Callable[[Handler], Handler]:
     def register(fn: Handler) -> Handler:

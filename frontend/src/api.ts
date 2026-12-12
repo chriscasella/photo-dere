@@ -594,3 +594,88 @@ export const facesApi = {
   unname: (faceId: number) => request<{ changed: number; photo_ids: number[] }>("POST", `/api/faces/${faceId}/unname`),
   ignore: (faceId: number, ignored = true) => request<{ ok: boolean }>("POST", `/api/faces/${faceId}/ignore`, { ignored }),
 };
+
+// --- Suggesting places ------------------------------------------------------------------
+
+export interface PhotoRef {
+  id: number;
+  v: string;
+}
+
+/** A name written on photos ("Grandma's house"), with its spot on the map if it has one. */
+export interface KnownPlace {
+  key: string;
+  name: string;
+  point: MapPoint | null;
+  count: number;
+  cover: PhotoRef;
+}
+
+export interface PlacesOverview {
+  installed: boolean; // the Places pack (look-alikes); copies, folders and days work without it
+  photos: number;
+  looked: number;
+  hashed: number;
+  scanning: boolean;
+  job_id: number | null;
+  unplaced: number;
+  places: (KnownPlace & { review: number })[];
+}
+
+/** Why a photo is thought to be at a place. */
+export type PlaceWhy =
+  | { kind: "copy" }
+  | { kind: "day"; count: number }
+  | { kind: "folder"; count: number; looks: boolean }
+  | { kind: "look" };
+
+export interface PlacePhoto extends PhotoRef {
+  score: number;
+  why: PlaceWhy;
+}
+
+export interface PlaceSuggestions {
+  place: KnownPlace;
+  likely: PlacePhoto[];
+  maybe: PlacePhoto[];
+}
+
+export interface PlaceGroup {
+  count: number;
+  photos: PhotoRef[];
+}
+
+export interface PhotoPlaceSuggestion {
+  key: string;
+  name: string;
+  point: MapPoint | null;
+  score: number;
+  likely: boolean;
+  why: PlaceWhy;
+}
+
+export const placesApi = {
+  overview: () => request<PlacesOverview>("GET", "/api/places/known"),
+  scan: () => request<{ job_id: number | null }>("POST", "/api/places/scan"),
+  groups: () => request<{ groups: PlaceGroup[] }>("GET", "/api/places/groups"),
+  suggestions: (key: string) => request<PlaceSuggestions>("GET", `/api/places/suggestions?key=${encodeURIComponent(key)}`),
+  ofPhoto: (photoId: number) => request<{ suggestion: PhotoPlaceSuggestion | null }>("GET", `/api/photos/${photoId}/place-suggestion`),
+  apply: (photoIds: number[], name: string, place: MapPoint | null = null, rejectedIds: number[] = [], rejectedKey: string | null = null) =>
+    request<{ changed: number; photo_ids: number[] }>("POST", "/api/places/apply",
+      { photo_ids: photoIds, name, place, rejected_ids: rejectedIds, rejected_key: rejectedKey }),
+  reject: (photoId: number, key: string) => request<{ ok: boolean }>("POST", `/api/photos/${photoId}/reject-place`, { key }),
+};
+
+/** "A copy of a photo taken there", for a suggestion's reason. */
+export function placeWhy(why: PlaceWhy, place: string): string {
+  switch (why.kind) {
+    case "copy":
+      return `Another copy of a photo at ${place}`;
+    case "day":
+      return `Taken the same day as ${why.count === 1 ? "a photo" : `${why.count} photos`} at ${place}`;
+    case "folder":
+      return `From the same folder as ${why.count} photos at ${place}${why.looks ? ", and looks like them" : ""}`;
+    case "look":
+      return `Looks like photos taken at ${place}`;
+  }
+}

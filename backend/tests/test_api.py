@@ -21,7 +21,8 @@ def _wait_for_jobs(client, timeout=30):
     while time.monotonic() < deadline:
         jobs = client.get("/api/jobs").json()["jobs"]
         if jobs and all(j["status"] not in ("queued", "running") for j in jobs):
-            return jobs
+            # Imports start a look at the new photos for place hints; that's tested elsewhere.
+            return [j for j in jobs if j["type"] != "look_at_places"]
         time.sleep(0.1)
     raise AssertionError("jobs did not finish")
 
@@ -48,7 +49,7 @@ def test_full_flow(client, tmp_path, scans):
     assert "immutable" in thumb.headers["cache-control"]
 
     client.post(f"/api/jobs/{job['id']}/dismiss", headers=H)
-    assert client.get("/api/jobs").json()["jobs"] == []
+    assert [j["type"] for j in client.get("/api/jobs").json()["jobs"]] == ["look_at_places"]
     assert client.get("/api/state").json()["archive"]["photo_count"] == 6
 
 

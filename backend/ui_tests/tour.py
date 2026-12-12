@@ -362,6 +362,16 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(page.get_by_role("tab", name=re.compile("^No place"))).to_contain_text("22")
     shot("16-needs-place")
 
+    # Places: the place named above, and (without the Places pack) an offer to add it.
+    sidebar.get_by_role("button", name=re.compile("^Map")).click()
+    page.get_by_role("button", name="Places", exact=True).click()
+    expect(page.locator(".person-card", has_text="Cleveland")).to_contain_text("2 photos")
+    expect(page.locator(".faces-banner")).to_contain_text("Spot photos from the same place")
+    page.wait_for_timeout(400)
+    shot("16b-places")
+    page.get_by_role("button", name="On the map").click()
+    expect(page.locator(".leaflet-marker-icon .map-cluster").first).to_be_visible(timeout=10_000)
+
     # --- People and Years -----------------------------------------------------------
     sidebar.get_by_role("button", name=re.compile("^People")).click()
     # Without the Faces pack, People offers to set it up (it's a separate, small download).
@@ -369,9 +379,10 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     shot("17a-people")
     page.locator(".faces-banner").get_by_role("button", name="Set up…").click()
     settings = page.get_by_role("dialog", name="Settings")
-    expect(settings.get_by_role("heading", name="Faces")).to_be_visible()
+    expect(settings.get_by_role("heading", name="Faces and places", exact=True)).to_be_visible()
     expect(settings.locator(".pack-card", has_text="spots the same person")).to_contain_text("Download: 191 MB")
-    settings.get_by_role("heading", name="Faces").scroll_into_view_if_needed()
+    expect(settings.locator(".pack-card", has_text="taken in the same place")).to_contain_text("Download: 89 MB")
+    settings.get_by_role("heading", name="Faces and places", exact=True).scroll_into_view_if_needed()
     shot("17b-faces-settings")
     settings.get_by_role("button", name="Done").click()
     expect(settings).to_be_hidden()

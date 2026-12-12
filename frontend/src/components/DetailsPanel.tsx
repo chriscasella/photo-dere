@@ -4,6 +4,7 @@ import { api, type Facets, type PhotoDetail, type PhotoUpdate } from "../api";
 import DateField from "./DateField";
 import FacesStrip from "./FacesStrip";
 import PlaceField from "./PlaceField";
+import PlaceHint from "./PlaceHint";
 import TagInput from "./TagInput";
 
 interface Props {
@@ -172,6 +173,14 @@ export default function DetailsPanel({ photoId, position, facets, reloadKey, onS
 
       <section>
         <h3>Where</h3>
+        <PlaceHint
+          photoId={form.id}
+          unplaced={!saved?.location.trim() && !saved?.place}
+          onAccept={(name, point) => {
+            setForm((f) => (f ? { ...f, location: name } : f));
+            void save(form.id, point ? { location: name, place: point } : { location: name });
+          }}
+        />
         <PlaceField
           location={form.location}
           place={form.place}

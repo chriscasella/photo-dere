@@ -1,0 +1,4 @@
+Offline map and place data, built by scripts/build_geodata.py.
+
+Natural Earth v5.1.2 (public domain), https://www.naturalearthdata.com
+GeoNames cities1000, admin1 codes and country info (CC BY 4.0), https://www.geonames.org, downloaded 2026-12-12, cities1000.zip SHA-256 8145ab65fd9f63035857cfb7e0b4085981ba88cd4cddaf51bb0bd3a1e18e642e

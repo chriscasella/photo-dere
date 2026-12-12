@@ -210,6 +210,29 @@ def test_custom_prompts_are_used_and_reset(client, tmp_path, monkeypatch):
     assert G.settings()["prompts"] == {}
 
 
+def test_ask_ai_uses_the_request_and_can_start_from_an_ai_version(client, tmp_path, monkeypatch):
+    _add_model(client)
+    log = tmp_path / "args.log"
+    monkeypatch.setenv("FAKE_SD_ARGS_LOG", str(log))
+    assert client.post("/api/photos/1/ai-edit", json={"task": "custom", "prompt": "   "},
+                       headers=H).status_code == 400
+    colorized = _wait(client, client.post("/api/photos/1/ai-edit", json={"task": "colorize"},
+                                          headers=H).json()["job_id"])["result"]["version_id"]
+    request = "make the girl's hair a lighter shade of   blonde"
+    job = _wait(client, client.post("/api/photos/1/ai-edit",
+                                    json={"task": "custom", "prompt": request, "base": colorized},
+                                    headers=H).json()["job_id"])
+    assert job["status"] == "done", job
+    assert job["task_title"] == "“Make the girl's hair a lighter shade of blonde”"
+    prompt = log.read_text(encoding="utf-8").strip().splitlines()[-1].split("\x1f")
+    prompt = prompt[prompt.index("-p") + 1]
+    assert prompt.startswith("make the girl's hair a lighter shade of blonde. Change only what is asked.")
+    v = client.get("/api/photos/1/versions").json()["versions"][-1]
+    assert v["label"] == "Make the girl's hair a lighter…"
+    assert v["params"]["prompt"] == "make the girl's hair a lighter shade of blonde"
+    assert v["base"] == colorized and v["is_ai"] and not v["shown"]
+
+
 def test_engine_failure_is_explained(client, monkeypatch):
     _add_model(client)
     monkeypatch.setenv("FAKE_SD_MODE", "oom")

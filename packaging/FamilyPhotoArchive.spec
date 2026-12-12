@@ -10,6 +10,7 @@ BACKEND = ROOT / "backend"
 datas = [
     (str(ROOT / "frontend" / "dist"), "frontend/dist"),
     (str(BACKEND / "app" / "migrations"), "app/migrations"),
+    (str(BACKEND / "app" / "geodata"), "app/geodata"),
 ]
 # Offline AI models (see models/README.md). Missing ones just hide the feature.
 for model in sorted((ROOT / "models").glob("*.onnx")):

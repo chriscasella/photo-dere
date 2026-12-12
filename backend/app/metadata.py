@@ -13,16 +13,18 @@ import uuid
 from typing import Any, Iterable
 
 from .fuzzydate import parse as parse_date
+from .places import clean_place
 
 TEXT_FIELDS = ("title", "description", "location", "date_source")
 LIST_FIELDS = ("people", "tags")
-EDITABLE = TEXT_FIELDS + ("date_text", "needs_info") + LIST_FIELDS
+EDITABLE = TEXT_FIELDS + ("date_text", "needs_info", "place") + LIST_FIELDS
 
 FIELD_LABELS = {  # also the order fields are listed in undo summaries
     "title": "title",
     "date_text": "date",
     "date_source": "date source",
     "location": "place",
+    "place": "map position",
     "people": "people",
     "tags": "tags",
     "description": "story",
@@ -92,7 +94,21 @@ def _current(conn: sqlite3.Connection, row: sqlite3.Row, field: str) -> str:
         return row["fuzzy_date_display"]
     if field == "needs_info":
         return "1" if row["needs_info"] else "0"
+    if field == "place":
+        return _place_text(row)
     return row[field]
+
+
+def _place_text(row: sqlite3.Row) -> str:
+    """History-text form of a photo's spot on the map ("" when it has none)."""
+    if row["place_lat"] is None:
+        return ""
+    return json.dumps({"lat": row["place_lat"], "lon": row["place_lon"], "precision": row["place_precision"]})
+
+
+def place_of(row: sqlite3.Row) -> dict[str, Any] | None:
+    text = _place_text(row)
+    return json.loads(text) if text else None
 
 
 def _write(conn: sqlite3.Connection, photo_id: int, field: str, value: str) -> None:
@@ -114,6 +130,12 @@ def _write(conn: sqlite3.Connection, photo_id: int, field: str, value: str) -> N
         )
     elif field == "needs_info":
         conn.execute("UPDATE photos SET needs_info = ? WHERE id = ?", (1 if value == "1" else 0, photo_id))
+    elif field == "place":
+        p = json.loads(value) if value else None
+        conn.execute(
+            "UPDATE photos SET place_lat = ?, place_lon = ?, place_precision = ? WHERE id = ?",
+            (p and p["lat"], p and p["lon"], p and p["precision"], photo_id),
+        )
     elif field in TEXT_FIELDS:
         conn.execute(f"UPDATE photos SET {field} = ? WHERE id = ?", (value, photo_id))
     else:
@@ -148,6 +170,9 @@ def normalize_changes(changes: dict[str, Any]) -> dict[str, str]:
             out[field] = parse_date(value or "").display
         elif field == "needs_info":
             out[field] = "1" if value else "0"
+        elif field == "place":
+            p = clean_place(value)
+            out[field] = json.dumps(p) if p else ""
         else:
             out[field] = str(value or "").strip()
     return out
@@ -256,6 +281,7 @@ def photo_detail(conn: sqlite3.Connection, photo_id: int) -> dict[str, Any] | No
         "title": row["title"],
         "description": row["description"],
         "location": row["location"],
+        "place": place_of(row),
         "date_text": row["fuzzy_date_display"],
         "date_description": fd.describe() if not fd.is_unknown else "",
         "date_source": row["date_source"],

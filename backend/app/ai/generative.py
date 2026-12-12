@@ -78,6 +78,32 @@ TASKS: dict[str, Task] = {t.key: t for t in [
 
 COLORIZE_MODES = ("faithful", "repaint")
 
+# "Ask AI": a change described in the person's own words.
+CUSTOM = "custom"
+CUSTOM_TITLE = "Ask AI"
+MAX_PROMPT = 500
+CUSTOM_KEEP = ("Change only what is asked. Keep everything else in the photograph exactly the same, "
+               "including every person's face and expression and the framing.")
+
+
+def clean_prompt(text: str) -> str:
+    """One tidy line of the person's request, or "" if there's nothing to do."""
+    return " ".join(str(text or "").split())[:MAX_PROMPT]
+
+
+def custom_prompt(request: str) -> str:
+    return f"{request.rstrip(' .')}. {CUSTOM_KEEP}"
+
+
+def prompt_label(request: str, limit: int = 34) -> str:
+    """A short name for the version, from the request: "Make the eyes brown"."""
+    text = request.strip().rstrip(".")
+    text = text[:1].upper() + text[1:]
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return f"{cut}…"
+
 
 class GenerativeError(Exception):
     pass
@@ -432,7 +458,14 @@ def run_ai_edit(ctx: JobContext) -> dict:
     archive = ctx.archive
     photo_id = int(ctx.params["photo_id"])
     base_id = int(ctx.params.get("base", versions.ORIGINAL))
-    task = TASKS.get(str(ctx.params.get("task")))
+    if ctx.params.get("task") == CUSTOM:
+        request = clean_prompt(ctx.params.get("prompt", ""))
+        if not request:
+            raise GenerativeError("Say what you'd like the AI to change.")
+        task = Task(CUSTOM, CUSTOM_TITLE, prompt_label(request), "restore", custom_prompt(request), "Making your change")
+    else:
+        task = TASKS.get(str(ctx.params.get("task")))
+        request = ""
     if task is None:
         raise GenerativeError("Unknown AI tool.")
     mode = str(ctx.params.get("mode") or "faithful")
@@ -449,7 +482,7 @@ def run_ai_edit(ctx: JobContext) -> dict:
     message = f"{task.running}{hint}…"
     ctx.progress(0.08, f"Loading the AI model{hint}…", force=True)
     start = time.monotonic()
-    result = run_engine(profile, img, prompt_for(task),
+    result = run_engine(profile, img, task.prompt if task.key == CUSTOM else prompt_for(task),
                         lambda f, m=None: ctx.progress(f, m or message), ctx.cancelled)
     _record_seconds(profile, time.monotonic() - start)
 
@@ -460,7 +493,8 @@ def run_ai_edit(ctx: JobContext) -> dict:
     deriv_id = versions.save_derivative(
         archive, photo, base_id, out, task.operation,
         {"task": task.key, "model": profile.id, **({"mode": "faithful" if faithful else "repaint"}
-                                                  if task.key == "colorize" else {})},
+                                                  if task.key == "colorize" else {}),
+         **({"prompt": request} if request else {})},
         model_name=profile.name, model_version=packs.ENGINE_VERSION, show=False, label=label,
     )
     ctx.progress(1.0, "Saved", force=True)

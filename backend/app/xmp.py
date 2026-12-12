@@ -28,6 +28,7 @@ NS = {
     "photoshop": "http://ns.adobe.com/photoshop/1.0/",
     "Iptc4xmpCore": "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/",
     "Iptc4xmpExt": "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+    "exif": "http://ns.adobe.com/exif/1.0/",
     "fpa": "http://ns.family-photo-archive.app/1.0/",
 }
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
@@ -61,6 +62,14 @@ def _bag(parent: ET.Element, name: str, values: list[str]) -> None:
             ET.SubElement(bag, _q("rdf:li")).text = v
 
 
+def gps_coordinate(value: float, positive: str, negative: str) -> str:
+    """XMP GPS form: degrees,minutes with decimals and N/S/E/W, e.g. "41,28.6155N"."""
+    ref = positive if value >= 0 else negative
+    value = abs(value)
+    degrees = int(value)
+    return f"{degrees},{(value - degrees) * 60:.4f}{ref}"
+
+
 def build_xmp(
     photo: dict[str, Any], people: list[str], tags: list[str], extra: dict[str, Any] | None = None
 ) -> bytes:
@@ -78,6 +87,10 @@ def build_xmp(
     _simple(d, "photoshop:DateCreated", fd.xmp_date())
     _simple(d, "Iptc4xmpCore:Location", photo.get("location"))
     _bag(d, "Iptc4xmpExt:PersonInImage", people)
+    if photo.get("place_lat") is not None and photo.get("place_lon") is not None:
+        _simple(d, "exif:GPSLatitude", gps_coordinate(photo["place_lat"], "N", "S"))
+        _simple(d, "exif:GPSLongitude", gps_coordinate(photo["place_lon"], "E", "W"))
+        _simple(d, "fpa:PlacePrecision", photo.get("place_precision"))
     _simple(d, "xmp:MetadataDate", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     _simple(d, "xmp:CreatorTool", f"Family Photo Archive {__version__}")
 

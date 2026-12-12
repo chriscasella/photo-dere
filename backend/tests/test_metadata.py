@@ -86,7 +86,8 @@ def test_edit_updates_db_search_and_sidecar(client):
 
     facets = client.get("/api/facets").json()
     assert [p["name"] for p in facets["people"]] == ["Aunt Mary", "Grandpa Joe"]
-    assert facets["decades"] == [{"decade": 1950, "count": 1}]
+    assert [{k: d[k] for k in ("decade", "count")} for d in facets["decades"]] == [{"decade": 1950, "count": 1}]
+    assert facets["decades"][0]["cover"]["id"] == 1
 
 
 def test_bad_date_rejected_without_partial_save(client):
@@ -164,6 +165,8 @@ def test_v1_archive_is_migrated_with_backup(tmp_path, scans):
         "DROP TABLE photos_fts; DROP INDEX idx_persons_name; DROP INDEX idx_metadata_history_batch;"
         "ALTER TABLE metadata_history DROP COLUMN undone;"
         "ALTER TABLE derivatives DROP COLUMN trashed_at; ALTER TABLE derivatives DROP COLUMN label;"
+        "DROP INDEX idx_photos_place; ALTER TABLE photos DROP COLUMN place_lat;"
+        "ALTER TABLE photos DROP COLUMN place_lon; ALTER TABLE photos DROP COLUMN place_precision;"
         "PRAGMA user_version = 1;"
     )
     conn.close()

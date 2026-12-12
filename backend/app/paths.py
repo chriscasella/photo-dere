@@ -31,6 +31,11 @@ def migrations_dir() -> Path:
     return Path(__file__).resolve().parent / "migrations"
 
 
+def geodata_dir() -> Path:
+    """Offline map shapes and place names (built by scripts/build_geodata.py)."""
+    return Path(__file__).resolve().parent / "geodata"
+
+
 def user_data_dir() -> Path:
     """Per-user app settings and logs (%APPDATA%\\FamilyPhotoArchive)."""
     override = os.environ.get("PHOTO_ARCHIVE_DATA_DIR")

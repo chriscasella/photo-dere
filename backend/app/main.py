@@ -20,7 +20,7 @@ from . import __version__, editing, imaging, importer, jobs, metadata, versions,
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
-from . import config, trash
+from . import config, places, trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -179,8 +179,12 @@ def list_jobs():
             "trashed": p["trashed_at"] is not None,
         } if p else None
         if r["type"] == "ai_edit":
-            task = generative.TASKS.get(json.loads(r["params_json"] or "{}").get("task", ""))
-            job["task_title"] = task.title if task else ""
+            params = json.loads(r["params_json"] or "{}")
+            if params.get("task") == generative.CUSTOM:
+                job["task_title"] = f"“{generative.prompt_label(params.get('prompt', ''), 60)}”"
+            else:
+                task = generative.TASKS.get(params.get("task", ""))
+                job["task_title"] = task.title if task else ""
         out.append(job)
     return {"jobs": out}
 
@@ -216,19 +220,8 @@ def _fts_query(text: str) -> str | None:
     return " ".join(f'"{w}"*' for w in words) or None
 
 
-@app.get("/api/photos")
-def list_photos(
-    sort: str = "imported",
-    q: str = "",
-    person: int | None = None,
-    tag: int | None = None,
-    decade: int | None = None,
-    missing: str = "",
-    trashed: bool = False,
-):
-    order = _SORTS.get(sort, _SORTS["imported"])
-    if trashed:
-        order = f"p.trashed_at DESC, {order}"
+def _photo_filters(q: str, person: int | None, tag: int | None, decade: int | None, missing: str,
+                   trashed: bool) -> tuple[list[str], list]:
     where = ["p.trashed_at IS NOT NULL" if trashed else "p.trashed_at IS NULL", "p.is_back_scan = 0"]
     args: list = []
     if match := _fts_query(q):
@@ -251,10 +244,34 @@ def list_photos(
         where.append("p.id NOT IN (SELECT photo_id FROM photo_persons)")
     elif missing == "flagged":
         where.append("p.needs_info = 1")
+    elif missing == "place":
+        where.append("p.place_lat IS NULL")
+    return where, args
+
+
+def _version_tag(r) -> str:
+    # Changes whenever the shown version changes, so cached thumbnails refresh.
+    return f"{r['sha256'][:12]}.{r['primary_derivative_id'] or 0}"
+
+
+@app.get("/api/photos")
+def list_photos(
+    sort: str = "imported",
+    q: str = "",
+    person: int | None = None,
+    tag: int | None = None,
+    decade: int | None = None,
+    missing: str = "",
+    trashed: bool = False,
+):
+    order = _SORTS.get(sort, _SORTS["imported"])
+    if trashed:
+        order = f"p.trashed_at DESC, {order}"
+    where, args = _photo_filters(q, person, tag, decade, missing, trashed)
     with require_archive().db() as conn:
         rows = conn.execute(
             "SELECT p.id, p.sha256, p.title, p.fuzzy_date_display, p.width, p.height, "
-            "p.primary_derivative_id, "
+            "p.primary_derivative_id, p.sort_date_start, p.imported_at, p.location, "
             f"p.original_filename FROM photos p WHERE {' AND '.join(where)} ORDER BY {order}",
             args,
         ).fetchall()
@@ -262,10 +279,12 @@ def list_photos(
         "photos": [
             {
                 "id": r["id"],
-                # Changes whenever the shown version changes, so cached thumbnails refresh.
-                "v": f"{r['sha256'][:12]}.{r['primary_derivative_id'] or 0}",
+                "v": _version_tag(r),
                 "title": r["title"],
                 "date": r["fuzzy_date_display"],
+                "year": int(r["sort_date_start"][:4]) if r["sort_date_start"] else None,
+                "added": r["imported_at"][:10],
+                "place": r["location"],
                 "w": r["width"],
                 "h": r["height"],
                 "filename": r["original_filename"],
@@ -273,6 +292,59 @@ def list_photos(
             for r in rows
         ]
     }
+
+
+@app.get("/api/map/photos")
+def map_photos(q: str = "", person: int | None = None, tag: int | None = None, decade: int | None = None):
+    """Photos that have a spot on the map, for the Map page."""
+    where, args = _photo_filters(q, person, tag, decade, "", False)
+    with require_archive().db() as conn:
+        rows = conn.execute(
+            "SELECT p.id, p.sha256, p.primary_derivative_id, p.title, p.original_filename, p.fuzzy_date_display, "
+            "p.sort_date_start, p.location, p.place_lat, p.place_lon, p.place_precision FROM photos p "
+            f"WHERE {' AND '.join(where)} AND p.place_lat IS NOT NULL "
+            "ORDER BY p.sort_date_start IS NULL, p.sort_date_start, p.id",
+            args,
+        ).fetchall()
+        unplaced = conn.execute(
+            f"SELECT COUNT(*) FROM photos p WHERE {' AND '.join(where)} AND p.place_lat IS NULL", args
+        ).fetchone()[0]
+    return {
+        "photos": [
+            {
+                "id": r["id"],
+                "v": _version_tag(r),
+                "title": r["title"] or r["original_filename"],
+                "date": r["fuzzy_date_display"],
+                "year": int(r["sort_date_start"][:4]) if r["sort_date_start"] else None,
+                "place": r["location"],
+                "lat": r["place_lat"],
+                "lon": r["place_lon"],
+                "precision": r["place_precision"],
+            }
+            for r in rows
+        ],
+        "unplaced": unplaced,
+        "credit": places.CREDIT,
+    }
+
+
+@app.get("/api/places/search")
+def search_places(q: str = ""):
+    return {"places": places.search(q[:120])}
+
+
+@app.get("/api/map/labels")
+def map_labels(west: float, south: float, east: float, north: float, zoom: int):
+    return {"labels": places.labels(west, south, east, north, zoom)}
+
+
+@app.get("/api/map/layers/{name}")
+def map_layer(name: str):
+    path = places.layer_path(name)
+    if path is None:
+        raise HTTPException(404, "That map layer isn't part of the app.")
+    return FileResponse(path, media_type="application/json", headers={"Content-Encoding": "gzip"})
 
 
 def _photo_row(archive: Archive, photo_id: int):
@@ -301,6 +373,7 @@ class PhotoUpdate(BaseModel):
     needs_info: bool | None = None
     people: list[str] | None = None
     tags: list[str] | None = None
+    place: dict | None = None  # {lat, lon, precision}; {} removes it from the map
 
 
 def _run_edit(photo_ids: list[int], changes: dict, add=None, remove=None) -> list[int]:
@@ -308,7 +381,7 @@ def _run_edit(photo_ids: list[int], changes: dict, add=None, remove=None) -> lis
     try:
         with archive.db() as conn:
             changed = metadata.apply_edit(conn, photo_ids, changes, add, remove)
-    except DateParseError as e:
+    except (DateParseError, places.PlaceError) as e:
         raise HTTPException(400, str(e))
     xmp.write_sidecars(archive, changed)
     return changed
@@ -399,7 +472,7 @@ def facets():
     with require_archive().db() as conn:
         live = "p.trashed_at IS NULL AND p.is_back_scan = 0"
         people = conn.execute(
-            "SELECT pe.id, pe.name, COUNT(p.id) AS n FROM persons pe "
+            "SELECT pe.id, pe.name, COUNT(p.id) AS n, MIN(p.id) AS cover FROM persons pe "
             f"JOIN photo_persons pp ON pp.person_id = pe.id JOIN photos p ON p.id = pp.photo_id AND {live} "
             "GROUP BY pe.id ORDER BY pe.name COLLATE NOCASE"
         ).fetchall()
@@ -413,25 +486,39 @@ def facets():
             "GROUP BY location COLLATE NOCASE ORDER BY location COLLATE NOCASE"
         ).fetchall()
         spans = conn.execute(
-            f"SELECT substr(sort_date_start, 1, 4), substr(sort_date_end, 1, 4) FROM photos p "
+            f"SELECT substr(sort_date_start, 1, 4), substr(sort_date_end, 1, 4), p.id FROM photos p "
             f"WHERE {live} AND sort_date_start IS NOT NULL"
         ).fetchall()
         missing = conn.execute(
             "SELECT COUNT(*), "
             "SUM(sort_date_start IS NULL), SUM(description = ''), SUM(needs_info = 1), "
-            "SUM(id NOT IN (SELECT photo_id FROM photo_persons)) "
+            "SUM(id NOT IN (SELECT photo_id FROM photo_persons)), SUM(place_lat IS NULL) "
             f"FROM photos p WHERE {live}"
         ).fetchone()
         trashed = trash.trashed_count(conn)
-    decades: dict[int, int] = {}
-    for start, end in spans:
-        for d in range(int(start) // 10 * 10, int(end) // 10 * 10 + 1, 10):
-            decades[d] = decades.get(d, 0) + 1
+        decades: dict[int, int] = {}
+        decade_cover: dict[int, int] = {}
+        for start, end, pid in spans:
+            for d in range(int(start) // 10 * 10, int(end) // 10 * 10 + 1, 10):
+                decades[d] = decades.get(d, 0) + 1
+                decade_cover.setdefault(d, pid)
+        cover_ids = {r["cover"] for r in people} | set(decade_cover.values())
+        tags_of = {
+            r["id"]: _version_tag(r)
+            for r in conn.execute(
+                f"SELECT id, sha256, primary_derivative_id FROM photos WHERE id IN ({','.join('?' * len(cover_ids))})",
+                list(cover_ids),
+            )
+        } if cover_ids else {}
+
+    def cover(pid: int | None) -> dict | None:
+        return {"id": pid, "v": tags_of[pid]} if pid in tags_of else None
+
     return {
-        "people": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in people],
+        "people": [{"id": r["id"], "name": r["name"], "count": r["n"], "cover": cover(r["cover"])} for r in people],
         "tags": [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in tags],
         "places": [{"name": r["location"], "count": r["n"]} for r in places],
-        "decades": [{"decade": d, "count": n} for d, n in sorted(decades.items())],
+        "decades": [{"decade": d, "count": n, "cover": cover(decade_cover.get(d))} for d, n in sorted(decades.items())],
         "total": missing[0],
         "trashed": trashed,
         "missing": {
@@ -439,6 +526,7 @@ def facets():
             "story": missing[2] or 0,
             "flagged": missing[3] or 0,
             "people": missing[4] or 0,
+            "place": missing[5] or 0,
         },
     }
 
@@ -606,13 +694,18 @@ class AiEditRequest(BaseModel):
     base: int = 0
     task: str
     mode: str = ""
+    prompt: str = ""  # task "custom": the change, in the person's own words
 
 
 @app.post("/api/photos/{photo_id}/ai-edit")
 def start_ai_edit(photo_id: int, req: AiEditRequest):
     archive = require_archive()
     _photo_row(archive, photo_id)
-    if req.task not in generative.TASKS:
+    request = generative.clean_prompt(req.prompt)
+    if req.task == generative.CUSTOM:
+        if not request:
+            raise HTTPException(400, "Say what you'd like the AI to change.")
+    elif req.task not in generative.TASKS:
         raise HTTPException(400, "Unknown AI tool.")
     if not generative.available():
         raise HTTPException(409, "The AI photo tools aren't set up on this computer. Open Settings to add them.")
@@ -621,7 +714,8 @@ def start_ai_edit(photo_id: int, req: AiEditRequest):
     profile = generative.active_profile()
     job_id = jobs.enqueue(
         archive, "ai_edit",
-        {"photo_id": photo_id, "base": req.base, "task": req.task, "mode": mode, "profile": profile.id},
+        {"photo_id": photo_id, "base": req.base, "task": req.task, "mode": mode, "profile": profile.id,
+         **({"prompt": request} if req.task == generative.CUSTOM else {})},
         photo_id=photo_id,
     )
     state.runner.wake()

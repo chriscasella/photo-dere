@@ -21,3 +21,4 @@ models/*.onnx
 
 # Installer inputs downloaded by scripts/fetch-redist.ps1
 packaging/redist/
+*.tsbuildinfo

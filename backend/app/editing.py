@@ -6,7 +6,7 @@ so what you see while editing is what you get.
 
 Pipeline: rotate 90s -> straighten -> light (tone) -> crop.
 Tone comes before crop so that "auto fix fading" measures the whole photo
-and the crop box doesn't change the colours."""
+and the crop box doesn't change the colors."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class EditParams:
     exposure: float = 0.0  # stops, ±2
     brightness: int = 0  # ±100
     contrast: int = 0  # ±100
-    auto_levels: bool = False  # stretch each colour channel: undoes fading and colour casts
+    auto_levels: bool = False  # stretch each color channel: undoes fading and color casts
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> "EditParams":
@@ -102,21 +102,21 @@ def _sample(img: Image.Image, side: int = 1024) -> Image.Image:
 def is_toned_monochrome(img: Image.Image) -> bool:
     """True for black-and-white and sepia/cyanotype-toned prints.
 
-    Grey prints have almost no colour. Toned prints have colour, but it's one
+    Grey prints have almost no color. Toned prints have color, but it's one
     hue everywhere (only its strength follows brightness), whereas even a
-    badly faded colour photo still has skies, skin and grass pointing in
+    badly faded color photo still has skies, skin and grass pointing in
     different hue directions."""
     ycc = np.asarray(_sample(img, 512).convert("YCbCr"), dtype=np.float32)
     cb, cr = ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
     chroma = np.hypot(cb, cr)
     if float(np.percentile(chroma, 90)) < 6.0:
         return True  # black and white
-    coloured = chroma > 4.0
-    if coloured.mean() < 0.05:
+    colored = chroma > 4.0
+    if colored.mean() < 0.05:
         return True
-    hue = np.arctan2(cr[coloured], cb[coloured])
-    # Circular spread of hue, weighted by colour strength.
-    w = chroma[coloured]
+    hue = np.arctan2(cr[colored], cb[colored])
+    # Circular spread of hue, weighted by color strength.
+    w = chroma[colored]
     resultant = np.hypot((w * np.cos(hue)).sum(), (w * np.sin(hue)).sum()) / w.sum()
     return float(resultant) > 0.97  # ≈ within ±14° of one hue
 
@@ -138,10 +138,10 @@ def _to_lut(curve: np.ndarray) -> list[int]:
 def fix_fading(img: Image.Image, cutoff: float = 0.005) -> Image.Image:
     """Restore the full tonal range, ignoring the extreme `cutoff` of pixels.
 
-    Colour photos: each channel separately, which also removes the colour
+    Color photos: each channel separately, which also removes the color
     casts left by faded dyes. Toned monochrome prints (sepia, B&W): only the
     brightness is stretched and the tint is kept exactly; stretching the
-    channels would invent false colours or exaggerate the tint."""
+    channels would invent false colors or exaggerate the tint."""
     sample = _sample(img)
     if is_toned_monochrome(sample):
         curve = _stretch(np.asarray(sample.convert("L").histogram(), dtype=np.float64), cutoff)

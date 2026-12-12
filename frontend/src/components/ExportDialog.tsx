@@ -55,7 +55,7 @@ export default function ExportDialog({ photoIds, onStarted, onClose }: Props) {
             <input type="radio" name="export-version" aria-label="The version shown in the album" checked={version === "shown"} onChange={() => setVersion("shown")} />
             <span>
               <strong>The version shown in the album</strong>
-              <span className="muted">Includes your edits. AI-coloured versions are named and marked as AI.</span>
+              <span className="muted">Includes your edits. AI-colored versions are named and marked as AI.</span>
             </span>
           </label>
           <label className={`choice${version === "original" ? " selected" : ""}`}>

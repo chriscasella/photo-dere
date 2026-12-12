@@ -4,7 +4,7 @@ import { safetyApi, type ImportResult, type Job } from "../api";
 const RUNNING_LABEL: Record<string, string> = {
   import: "Adding photos",
   edit: "Saving your edited photo",
-  colorize: "Adding colour with AI",
+  colorize: "Adding color with AI",
   backup: "Backing up",
   verify: "Checking photos for damage",
   export: "Exporting photos",
@@ -79,10 +79,10 @@ function JobRow({ job, onCancel, onDismiss }: { job: Job; onCancel: (id: number)
     tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
   } else if (job.type === "colorize") {
     text = job.status === "done"
-      ? "An AI-coloured version was added. Open the photo to compare it with the original."
+      ? "An AI-colored version was added. Open the photo to compare it with the original."
       : job.status === "cancelled"
         ? "Colorizing was stopped. Nothing was changed."
-        : `Adding colour didn't work: ${job.error ?? "unknown problem"}`;
+        : `Adding color didn't work: ${job.error ?? "unknown problem"}`;
     tone = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
   } else if (job.type === "backup") {
     text = job.status === "done"

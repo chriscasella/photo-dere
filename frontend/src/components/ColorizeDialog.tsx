@@ -54,15 +54,15 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal colorize-dialog" role="dialog" aria-modal="true" aria-labelledby={ids.title}>
-        <h2 id={ids.title}>Add Colour with AI</h2>
+        <h2 id={ids.title}>Add Color with AI</h2>
         <p className="muted">
-          The computer guesses colours from what it recognises, like skies, skin, grass and wood. The guesses are
+          The computer guesses colors from what it recognizes, like skies, skin, grass and wood. The guesses are
           often convincing but can be wrong: a dress that was blue may come out red. The new picture is saved as a
           separate version marked <em className="ai-badge">AI</em>, and your original scan is never changed.
         </p>
         {monochrome === false && (
           <p className="field-hint warn" role="note">
-            This photo already has colour. Colorizing replaces its colours with new guesses. This works best for
+            This photo already has color. Colorizing replaces its colors with new guesses. This works best for
             black-and-white and sepia photos.
           </p>
         )}
@@ -87,7 +87,7 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
           ))}
         </div>
 
-        <span className="field" id={ids.strength}>How strong should the colours be?</span>
+        <span className="field" id={ids.strength}>How strong should the colors be?</span>
         <div className="segmented" role="radiogroup" aria-labelledby={ids.strength}>
           {STRENGTHS.map((s) => (
             <button
@@ -107,7 +107,7 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
         <div className="actions end">
           <button className="btn" disabled={busy} onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy || !model} onClick={start}>
-            {busy ? "Starting…" : "Add Colour"}
+            {busy ? "Starting…" : "Add Color"}
           </button>
         </div>
       </div>

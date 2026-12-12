@@ -42,7 +42,7 @@ const ratio = (v: Version | undefined) => (v?.width && v?.height ? v.width / v.h
 /** What to compare a version with. The slider only makes sense when both
  *  pictures line up exactly, so for an edit that turned, straightened or
  *  cropped the photo, "before" is drawn with that same framing (and only the
- *  colour and brightness changes differ). An edit that only changed the
+ *  color and brightness changes differ). An edit that only changed the
  *  framing is shown side by side with the untouched photo instead. */
 function compareSources(photoId: number, current: Version | undefined, before: Version | undefined) {
   const plain = { beforeSrc: versionPreviewUrl(photoId, before?.id ?? 0), slider: false };
@@ -160,7 +160,7 @@ export default function Viewer(props: Props) {
 
   function startColorizing() {
     if (!current) return;
-    // Trying another style starts again from the same photo, never from AI colours.
+    // Trying another style starts again from the same photo, never from AI colors.
     if (current.kind === "colorize") {
       setColorizing({ base: current.base ?? 0, model: current.params?.model, strength: current.params?.strength });
     } else {
@@ -173,19 +173,19 @@ export default function Viewer(props: Props) {
     const { job_id } = await aiApi.colorize(photo.id, colorizing.base, model, strength);
     setColorizing(null);
     setMessage(null);
-    setSaving("Adding colour…");
+    setSaving("Adding color…");
     try {
       const job = await waitForJob(job_id, (j) => j.message && setSaving(j.message));
       if (job.status === "done" && job.result?.version_id) {
         await loadVersions(job.result.version_id);
         setComparing(true);
         setMessage(
-          "Here's the AI-coloured version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.",
+          "Here's the AI-colored version beside the photo it was made from. If you like it, choose “Show This Version in the Album”.",
         );
       } else if (job.status === "cancelled") {
         setMessage("Colorizing was stopped.");
       } else {
-        setMessage(`The colour couldn't be added: ${job.error ?? "unknown problem"}`);
+        setMessage(`The color couldn't be added: ${job.error ?? "unknown problem"}`);
       }
     } finally {
       setSaving(null);
@@ -231,7 +231,7 @@ export default function Viewer(props: Props) {
           </button>
           {ai && ai.colorize.length > 0 && (
             <button className="btn dark" disabled={!current || !!saving} onClick={startColorizing}>
-              🎨 Add Colour
+              🎨 Add Color
             </button>
           )}
           <button className="btn dark" onClick={() => setShowDetails((s) => !s)}>

@@ -46,7 +46,7 @@ def _grey(w=640, h=480) -> Image.Image:
     return Image.fromarray(ramp.astype(np.uint8)).convert("RGB")
 
 
-# --- Colour maths -----------------------------------------------------------
+# --- Color maths -----------------------------------------------------------
 
 
 def test_lab_round_trip():
@@ -64,7 +64,7 @@ def test_model_input_is_grey_and_sized():
     assert 0.0 <= x.min() and x.max() <= 1.0
 
 
-def test_colour_is_added_and_full_size_detail_kept():
+def test_color_is_added_and_full_size_detail_kept():
     img = _grey(1000, 700)
     ab = np.empty((2, 512, 512), np.float32)
     ab[0], ab[1] = WARM
@@ -78,7 +78,7 @@ def test_colour_is_added_and_full_size_detail_kept():
     assert mid[0] > mid[1] > mid[2]  # warm
 
 
-def test_strength_scales_colour():
+def test_strength_scales_color():
     img = _grey(300, 200)
     ab = np.full((2, 512, 512), 30.0, np.float32)
     weak = np.asarray(colorize.apply_color(img, ab, 0.5), dtype=np.int16)
@@ -203,7 +203,7 @@ def test_colorize_creates_labelled_ai_version(client):
         path = archive.path(conn.execute("SELECT file_path FROM derivatives").fetchone()[0])
     with Image.open(path) as im:
         px = np.asarray(im.convert("RGB"), dtype=np.int16)
-    assert (px[..., 0] - px[..., 2]).mean() > 10  # warm colour was added
+    assert (px[..., 0] - px[..., 2]).mean() > 10  # warm color was added
 
     root = ET.fromstring(jpegmeta.read_xmp(path))
     assert root.find(".//fpa:Operation", xmp.NS).text == "colorize"
@@ -232,7 +232,7 @@ REAL_MODEL = runtime.paths.resource_dir() / "models" / runtime.MODELS["ddcolor_a
 
 
 @pytest.mark.skipif(not REAL_MODEL.is_file(), reason="DDColor model not exported into models/")
-def test_real_model_adds_plausible_colour(monkeypatch):
+def test_real_model_adds_plausible_color(monkeypatch):
     monkeypatch.delenv("PHOTO_ARCHIVE_MODELS_DIR", raising=False)
     config.update(ai_device="cpu")
     # A grey sky over grey grass: DDColor should make the top bluer than the bottom.
@@ -244,4 +244,4 @@ def test_real_model_adds_plausible_colour(monkeypatch):
     img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).convert("RGB")
     out = np.asarray(colorize.colorize(img, lambda x: runtime.run("ddcolor_artistic", x)), dtype=np.float32)
     assert out.shape == (h, w, 3)
-    assert (out.max(axis=2) - out.min(axis=2)).mean() > 4  # colour was added
+    assert (out.max(axis=2) - out.min(axis=2)).mean() > 4  # color was added

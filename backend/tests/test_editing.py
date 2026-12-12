@@ -60,7 +60,7 @@ def test_auto_levels_restores_faded_contrast():
 
 
 def test_auto_levels_keeps_sepia_tone():
-    """A faded sepia print gets its contrast back but stays sepia: no invented colours."""
+    """A faded sepia print gets its contrast back but stays sepia: no invented colors."""
     rng = np.random.default_rng(1)
     luma = rng.random((200, 200)) * 0.35 + 0.35  # faded: squeezed into the middle
     sepia = np.stack([luma * 1.0, luma * 0.85, luma * 0.65], axis=-1)
@@ -73,7 +73,7 @@ def test_auto_levels_keeps_sepia_tone():
 
 
 def _scene() -> np.ndarray:
-    """A simple colourful 'photo': blue sky, green grass, skin-toned figure, red car."""
+    """A simple colorful 'photo': blue sky, green grass, skin-toned figure, red car."""
     img = np.zeros((240, 320, 3), dtype=np.float32)
     img[:120] = (0.45, 0.65, 0.9)
     img[120:] = (0.3, 0.6, 0.25)
@@ -82,13 +82,13 @@ def _scene() -> np.ndarray:
     return img
 
 
-def test_colour_photo_is_not_treated_as_monochrome():
+def test_color_photo_is_not_treated_as_monochrome():
     rng = np.random.default_rng(2)
     assert not editing.is_toned_monochrome(Image.fromarray(rng.integers(0, 255, (100, 100, 3), dtype=np.uint8)))
     assert not editing.is_toned_monochrome(Image.fromarray((_scene() * 255).astype(np.uint8)))
 
 
-def test_badly_faded_colour_print_still_counts_as_colour():
+def test_badly_faded_color_print_still_counts_as_color():
     """1970s print whose cyan dye has faded: everything washed out and magenta-red."""
     faded = _scene() * 0.45 + np.array([0.5, 0.3, 0.38]) * 0.55
     img = Image.fromarray((np.clip(faded, 0, 1) * 255).astype(np.uint8))

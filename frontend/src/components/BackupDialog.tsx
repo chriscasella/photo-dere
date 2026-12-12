@@ -91,7 +91,7 @@ export default function BackupDialog({ onClose, onRestore, onChanged }: Props) {
             tone: "bad",
             text: r.db_ok
               ? `${r.unresolved} ${r.unresolved === 1 ? "photo has a problem" : "photos have problems"} that couldn't be repaired${status?.location ? "" : " (there's no backup to repair from)"}.`
-              : "The photo catalogue itself is damaged. Restore it from your backup.",
+              : "The photo catalog itself is damaged. Restore it from your backup.",
           });
         }
       } else if (job.status === "cancelled") {

@@ -1,9 +1,9 @@
 """AI colorization with DDColor.
 
-The model only sees a 512×512 grey copy and predicts colour (the a/b channels
-of CIE Lab). That colour is enlarged and laid over the full-resolution
+The model only sees a 512×512 grey copy and predicts color (the a/b channels
+of CIE Lab). That color is enlarged and laid over the full-resolution
 photo's own lightness, so every bit of detail in the scan is kept: the AI
-adds colour, never invents texture. Sepia and other toned prints are
+adds color, never invents texture. Sepia and other toned prints are
 treated as grey: only their lightness is used."""
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def model_input(img: Image.Image) -> np.ndarray:
 
 
 def apply_color(img: Image.Image, ab: np.ndarray, strength: float = 1.0) -> Image.Image:
-    """Lay predicted colour (2, h, w) over the photo's own full-size lightness."""
+    """Lay predicted color (2, h, w) over the photo's own full-size lightness."""
     w, h = img.size
     channels = [np.asarray(Image.fromarray(np.ascontiguousarray(ab[i], dtype=np.float32), mode="F")
                            .resize((w, h), Image.Resampling.BICUBIC)) * float(strength)
@@ -135,7 +135,7 @@ def run_colorize(ctx: JobContext) -> dict:
     ctx.raise_if_cancelled()
     eta = runtime.expected_seconds(key)
     hint = f" (about {max(1, round(eta))} seconds)" if eta else ""
-    ctx.progress(0.15, f"Adding colour on the {runtime.device_label()}{hint}…", force=True)
+    ctx.progress(0.15, f"Adding color on the {runtime.device_label()}{hint}…", force=True)
     try:
         out = colorize(img, lambda x: runtime.run(key, x), strength)
     finally:
@@ -148,7 +148,7 @@ def run_colorize(ctx: JobContext) -> dict:
     deriv_id = versions.save_derivative(
         archive, photo, base, out, "colorize", {"model": key, "strength": strength},
         model_name=info.name, model_version=info.version,
-        show=False,  # AI colours are a guess: the family decides whether it goes in the album
+        show=False,  # AI colors are a guess: the family decides whether it goes in the album
     )
     ctx.progress(1.0, "Saved", force=True)
     return {"photo_id": photo_id, "version_id": deriv_id}

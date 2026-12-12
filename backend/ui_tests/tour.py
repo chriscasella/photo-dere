@@ -129,7 +129,7 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     page.get_by_role("button", name="✎ Edit Photo").click()
     expect(page.get_by_text("Editing: Grandpa's first car")).to_be_visible()
     page.get_by_role("button", name="⟳ Turn Right").click()
-    page.get_by_text("Fix faded colours").click()
+    page.get_by_text("Fix faded colors").click()
     page.get_by_label("Brightness").focus()
     for _ in range(15):
         page.keyboard.press("ArrowRight")
@@ -177,20 +177,20 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
 
     # --- Refine the edit: settings carry over -----------------------------------
     page.get_by_role("button", name="✎ Edit Photo").click()
-    expect(page.get_by_label("Fix faded colours")).to_be_checked()
+    expect(page.get_by_label("Fix faded colors")).to_be_checked()
     expect(page.get_by_role("button", name="Save as New Version")).to_be_disabled()  # nothing changed yet
     page.get_by_role("button", name="Cancel").click()
 
     # --- Colorize the edited version (fake model unless the real one is present)
     edit_id = api("/api/photos/1/versions")["versions"][1]["id"]
-    page.get_by_role("button", name="🎨 Add Colour").click()
-    dialog = page.get_by_role("dialog", name="Add Colour with AI")
+    page.get_by_role("button", name="🎨 Add Color").click()
+    dialog = page.get_by_role("dialog", name="Add Color with AI")
     expect(dialog.get_by_role("radio", name="Natural")).to_be_checked()
-    expect(dialog.get_by_text("already has colour")).to_be_hidden()  # sepia counts as black and white
+    expect(dialog.get_by_text("already has color")).to_be_hidden()  # sepia counts as black and white
     dialog.get_by_role("radio", name="Strong").click()
     shot("08-colorize-dialog")
-    dialog.get_by_role("button", name="Add Colour").click()
-    expect(page.locator(".version-message")).to_contain_text("AI-coloured version", timeout=180_000)
+    dialog.get_by_role("button", name="Add Color").click()
+    expect(page.locator(".version-message")).to_contain_text("AI-colored version", timeout=180_000)
     expect(page.locator(".compare-side, .compare-slider")).to_be_visible()
     versions = api("/api/photos/1/versions")["versions"]
     assert [v["kind"] for v in versions] == ["original", "edit", "colorize"], versions

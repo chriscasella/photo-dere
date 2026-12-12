@@ -219,11 +219,11 @@ export default function Editor({ photoId, title, base, initial, onSave, onCancel
             </button>
           )}
 
-          <h3>Light &amp; Colour</h3>
+          <h3>Light &amp; Color</h3>
           <label className="check">
             <input type="checkbox" checked={params.auto_levels} onChange={(e) => set({ auto_levels: e.target.checked })} />
             <span>
-              <strong>Fix faded colours</strong>
+              <strong>Fix faded colors</strong>
               <br />
               <span className="muted">Restores contrast and removes yellow or pink tints from old prints.</span>
             </span>

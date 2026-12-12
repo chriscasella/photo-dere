@@ -152,7 +152,7 @@ def export_one(archive: Archive, photo_id: int, version_choice: str, folder: Pat
     ai_note = None
     if ai_op:
         ai_note = (f"This picture was {AI_SUFFIX.get(ai_op, 'made by AI').removeprefix('AI ')} by a computer "
-                   f"({deriv['model_name']}). Its colours and details are a guess, not the original photograph.")
+                   f"({deriv['model_name']}). Its colors and details are a guess, not the original photograph.")
     extra = xmp.derivative_extra(deriv, photo) if deriv else {"DerivedFromSHA256": photo["sha256"], "Operation": "original"}
     packet = xmp.build_xmp(photo, people, tags, extra)
     if len(packet) > 60_000:

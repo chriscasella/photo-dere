@@ -265,7 +265,7 @@ def run_backup(ctx: JobContext) -> dict:
     _write_info(root, info)
 
     # The database first: files added after this moment are extra, never missing.
-    ctx.progress(0.03, "Copying the catalogue of photos and details…", force=True)
+    ctx.progress(0.03, "Copying the catalog of photos and details…", force=True)
     snapshot_db(archive.db_path, root / "archive.db")
 
     ctx.progress(0.05, "Looking for new and changed files…", force=True)
@@ -377,7 +377,7 @@ def restore(src: Path, dest: Path, report: Callable[[float, str | None], None]) 
     dest.mkdir(parents=True, exist_ok=True)
     files = [(rel, p, p.stat().st_size) for rel, p in _content_files(src)]
     prog = _Progress(report, sum(f[2] for f in files), 0.02, 0.93)
-    report(0.01, "Copying the catalogue…")
+    report(0.01, "Copying the catalog…")
     staged_db = dest / "archive.db.restoring"
     snapshot_db(src / "archive.db", staged_db)
     for i, (rel, path, _size) in enumerate(files, 1):
@@ -396,7 +396,7 @@ def restore(src: Path, dest: Path, report: Callable[[float, str | None], None]) 
     with archive.db() as c:
         archive_settings.put(c, "backup_location", str(src.parent if src.name == BACKUP_DIR_NAME else src))
         archive_settings.put(c, "restored_from", {"folder": str(src), "at": now_iso()})
-        # The catalogue was copied at the start of that backup, before it
+        # The catalog was copied at the start of that backup, before it
         # recorded finishing; the restored archive is exactly that backup.
         info = read_info(src) or {}
         if info.get("last_backup_at") and not info.get("in_progress"):
@@ -440,7 +440,7 @@ def _repair_from_backup(archive: Archive, rel: str, sha: str) -> bool:
 @handler("verify")
 def run_verify(ctx: JobContext) -> dict:
     archive = ctx.archive
-    ctx.progress(0.01, "Checking the catalogue…", force=True)
+    ctx.progress(0.01, "Checking the catalog…", force=True)
     with archive.db() as conn:
         db_ok = conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         photos = conn.execute("SELECT id, original_path, original_filename, sha256 FROM photos ORDER BY id").fetchall()

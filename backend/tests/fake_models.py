@@ -11,7 +11,7 @@ MODEL_SIZE = 512
 
 
 def fake_colorizer(path: Path, ab: tuple[float, float] = (15.0, 35.0)) -> None:
-    """DDColor's interface, predicting one colour (a, b) everywhere."""
+    """DDColor's interface, predicting one color (a, b) everywhere."""
     import onnx
     from onnx import TensorProto, helper
 

@@ -38,13 +38,13 @@ class ModelInfo:
 MODELS: dict[str, ModelInfo] = {m.key: m for m in [
     ModelInfo(
         key="ddcolor_artistic", task="colorize", file="ddcolor_artistic.onnx",
-        title="Natural", description="Realistic, gentle colours with fewer odd patches. Best for most photos.",
+        title="Natural", description="Realistic, gentle colors with fewer odd patches. Best for most photos.",
         name="DDColor (artistic)", version="1.0", license="Apache-2.0",
         source="https://huggingface.co/piddnad/ddcolor_artistic",
     ),
     ModelInfo(
         key="ddcolor_modelscope", task="colorize", file="ddcolor_modelscope.onnx",
-        title="Vivid", description="Brighter, bolder colours. Worth a try if Natural looks flat.",
+        title="Vivid", description="Brighter, bolder colors. Worth a try if Natural looks flat.",
         name="DDColor (modelscope)", version="1.0", license="Apache-2.0",
         source="https://huggingface.co/piddnad/ddcolor_modelscope",
     ),

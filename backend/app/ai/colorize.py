@@ -101,6 +101,13 @@ def colorize(img: Image.Image, run_model: Callable[[np.ndarray], np.ndarray],
     return apply_color(img, ab, strength)
 
 
+def _more_colorize_jobs_waiting(archive) -> bool:
+    with archive.db() as conn:
+        return conn.execute(
+            "SELECT 1 FROM jobs WHERE type = 'colorize' AND status = 'queued' LIMIT 1"
+        ).fetchone() is not None
+
+
 def clamp_strength(value: object) -> float:
     try:
         s = float(value)  # type: ignore[arg-type]
@@ -116,7 +123,7 @@ def run_colorize(ctx: JobContext) -> dict:
     archive = ctx.archive
     photo_id = int(ctx.params["photo_id"])
     base = int(ctx.params.get("base", versions.ORIGINAL))
-    key = str(ctx.params.get("model") or "ddcolor_modelscope")
+    key = str(ctx.params.get("model") or "ddcolor_artistic")
     strength = clamp_strength(ctx.params.get("strength", 1.0))
     info = runtime.MODELS.get(key)
     if info is None or info.task != "colorize":
@@ -129,8 +136,12 @@ def run_colorize(ctx: JobContext) -> dict:
     eta = runtime.expected_seconds(key)
     hint = f" (about {max(1, round(eta))} seconds)" if eta else ""
     ctx.progress(0.15, f"Adding colour on the {runtime.device_label()}{hint}…", force=True)
-    out = colorize(img, lambda x: runtime.run(key, x), strength)
-    del img
+    try:
+        out = colorize(img, lambda x: runtime.run(key, x), strength)
+    finally:
+        del img
+        if not _more_colorize_jobs_waiting(archive):
+            runtime.release()  # don't keep ~1 GB of model in memory while browsing
 
     ctx.raise_if_cancelled()
     ctx.progress(0.8, "Saving the new version…", force=True)

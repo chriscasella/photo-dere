@@ -36,7 +36,7 @@ def models(tmp_path, monkeypatch):
     d = tmp_path / "models"
     d.mkdir()
     monkeypatch.setenv("PHOTO_ARCHIVE_MODELS_DIR", str(d))
-    _fake_model(d / runtime.MODELS["ddcolor_modelscope"].file)
+    _fake_model(d / runtime.MODELS["ddcolor_artistic"].file)
     return d
 
 
@@ -106,17 +106,17 @@ def test_missing_models_are_unavailable(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_ARCHIVE_MODELS_DIR", str(tmp_path / "nothing"))
     assert runtime.available("colorize") == []
     with pytest.raises(runtime.ModelUnavailable):
-        runtime.run("ddcolor_modelscope", np.zeros((1, 3, 512, 512), np.float32))
+        runtime.run("ddcolor_artistic", np.zeros((1, 3, 512, 512), np.float32))
 
 
 @pytest.mark.parametrize("device", ["cpu", "auto"])
 def test_runs_fake_model(models, device):
     config.update(ai_device=device)
-    assert [m.key for m in runtime.available("colorize")] == ["ddcolor_modelscope"]
-    out = runtime.run("ddcolor_modelscope", colorize.model_input(_grey()))
+    assert [m.key for m in runtime.available("colorize")] == ["ddcolor_artistic"]
+    out = runtime.run("ddcolor_artistic", colorize.model_input(_grey()))
     assert out.shape == (1, 2, 512, 512)
     assert np.allclose(out[0, 0], WARM[0]) and np.allclose(out[0, 1], WARM[1])
-    assert runtime.expected_seconds("ddcolor_modelscope") is not None
+    assert runtime.expected_seconds("ddcolor_artistic") is not None
 
 
 def test_gpu_failure_falls_back_to_processor(models, monkeypatch):
@@ -131,10 +131,10 @@ def test_gpu_failure_falls_back_to_processor(models, monkeypatch):
 
     monkeypatch.setattr(runtime, "_wants_gpu", lambda: not runtime._gpu_failed)
     monkeypatch.setattr(runtime, "_create", flaky)
-    out = runtime.run("ddcolor_modelscope", colorize.model_input(_grey()))
+    out = runtime.run("ddcolor_artistic", colorize.model_input(_grey()))
     assert out.shape == (1, 2, 512, 512)
     assert calls == ["gpu", "cpu"]
-    runtime.run("ddcolor_modelscope", colorize.model_input(_grey()))
+    runtime.run("ddcolor_artistic", colorize.model_input(_grey()))
     assert calls == ["gpu", "cpu"]  # the processor session is reused; the GPU isn't retried
 
 
@@ -168,7 +168,7 @@ def _wait(client, job_id, timeout=60):
 
 def test_ai_status_lists_installed_models(client):
     r = client.get("/api/ai").json()
-    assert [m["key"] for m in r["colorize"]] == ["ddcolor_modelscope"]
+    assert [m["key"] for m in r["colorize"]] == ["ddcolor_artistic"]
     assert r["colorize"][0]["title"] == "Natural"
     assert r["device"] in ("graphics card", "processor")
 
@@ -184,18 +184,19 @@ def test_colorize_creates_labelled_ai_version(client):
     original_hash = imaging.sha256_file(original)
     client.patch("/api/photos/1", json={"title": "Grandpa's car"}, headers=H)
 
-    assert client.post("/api/photos/1/colorize", json={"model": "ddcolor_artistic"}, headers=H).status_code == 409
+    assert client.post("/api/photos/1/colorize", json={"model": "ddcolor_modelscope"}, headers=H).status_code == 409
     assert client.post("/api/photos/1/colorize", json={"base": 99}, headers=H).status_code == 404
     job = _wait(client, client.post("/api/photos/1/colorize", json={"strength": 1.2}, headers=H).json()["job_id"])
     assert job["status"] == "done", job
+    assert runtime._session is None  # the model is unloaded once nothing else is waiting
 
     vs = client.get("/api/photos/1/versions").json()["versions"]
     assert [v["kind"] for v in vs] == ["original", "colorize"]
     v = vs[1]
     assert v["is_ai"] and v["label"] == "Colorized"
     assert vs[0]["shown"] and not v["shown"]  # not put in the album until someone chooses to
-    assert v["model"] == "DDColor (modelscope)"
-    assert v["params"] == {"model": "ddcolor_modelscope", "strength": 1.2}
+    assert v["model"] == "DDColor (artistic)"
+    assert v["params"] == {"model": "ddcolor_artistic", "strength": 1.2}
     assert (v["width"], v["height"]) == (800, 600)
 
     with archive.db() as conn:
@@ -207,7 +208,7 @@ def test_colorize_creates_labelled_ai_version(client):
     root = ET.fromstring(jpegmeta.read_xmp(path))
     assert root.find(".//fpa:Operation", xmp.NS).text == "colorize"
     assert root.find(".//fpa:AIGenerated", xmp.NS).text == "True"
-    assert root.find(".//fpa:AIModel", xmp.NS).text == "DDColor (modelscope)"
+    assert root.find(".//fpa:AIModel", xmp.NS).text == "DDColor (artistic)"
     assert root.find(".//dc:title/rdf:Alt/rdf:li", xmp.NS).text == "Grandpa's car"
 
     assert imaging.sha256_file(original) == original_hash
@@ -227,7 +228,7 @@ def test_edit_a_colorized_version(client):
 # --- The real model (only when it has been exported into models/) ------------
 
 
-REAL_MODEL = runtime.paths.resource_dir() / "models" / runtime.MODELS["ddcolor_modelscope"].file
+REAL_MODEL = runtime.paths.resource_dir() / "models" / runtime.MODELS["ddcolor_artistic"].file
 
 
 @pytest.mark.skipif(not REAL_MODEL.is_file(), reason="DDColor model not exported into models/")
@@ -241,6 +242,6 @@ def test_real_model_adds_plausible_colour(monkeypatch):
     rng = np.random.default_rng(0)
     arr[h // 2:] = 90 + rng.normal(0, 18, (h - h // 2, w))
     img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).convert("RGB")
-    out = np.asarray(colorize.colorize(img, lambda x: runtime.run("ddcolor_modelscope", x)), dtype=np.float32)
+    out = np.asarray(colorize.colorize(img, lambda x: runtime.run("ddcolor_artistic", x)), dtype=np.float32)
     assert out.shape == (h, w, 3)
     assert (out.max(axis=2) - out.min(axis=2)).mean() > 4  # colour was added

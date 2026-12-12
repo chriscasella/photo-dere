@@ -551,7 +551,7 @@ def colorize_check(photo_id: int, base: int = 0):
 
 class ColorizeRequest(BaseModel):
     base: int = 0
-    model: str = "ddcolor_modelscope"
+    model: str = "ddcolor_artistic"
     strength: float = 1.0
 
 

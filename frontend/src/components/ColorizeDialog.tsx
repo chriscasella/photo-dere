@@ -71,10 +71,17 @@ export default function ColorizeDialog({ photoId, base, models, device, initialM
         <div className="choice-list" role="radiogroup" aria-label="Style">
           {models.map((m) => (
             <label key={m.key} className={`choice${m.key === model ? " selected" : ""}`}>
-              <input type="radio" name="colorize-model" checked={m.key === model} onChange={() => setModel(m.key)} />
+              <input
+                type="radio"
+                name="colorize-model"
+                aria-label={m.title}
+                aria-describedby={`${ids.title}-${m.key}`}
+                checked={m.key === model}
+                onChange={() => setModel(m.key)}
+              />
               <span>
                 <strong>{m.title}</strong>
-                <span className="muted">{m.description}</span>
+                <span className="muted" id={`${ids.title}-${m.key}`}>{m.description}</span>
               </span>
             </label>
           ))}

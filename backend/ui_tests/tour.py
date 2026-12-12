@@ -186,7 +186,7 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     assert [v["kind"] for v in versions] == ["original", "edit", "colorize"], versions
     col = versions[2]
     assert col["is_ai"] and not col["shown"] and col["base"] == edit_id, col
-    assert col["params"] == {"model": "ddcolor_modelscope", "strength": 1.3}, col
+    assert col["params"] == {"model": "ddcolor_artistic", "strength": 1.3}, col
     expect(page.get_by_role("listitem").filter(has_text="Colorized").locator(".ai-badge")).to_be_visible()
     page.wait_for_timeout(500)
     shot("09-colorized")
@@ -243,11 +243,11 @@ def main() -> int:
         PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"),
         PHOTO_ARCHIVE_DEFAULT_ROOT=str(work / "default-location"),  # never the real default
     )
-    if not (REAL_MODELS / "ddcolor_modelscope.onnx").is_file():
+    if not (REAL_MODELS / "ddcolor_artistic.onnx").is_file():
         from tests.fake_models import fake_colorizer
 
         (work / "models").mkdir()
-        fake_colorizer(work / "models" / "ddcolor_modelscope.onnx")
+        fake_colorizer(work / "models" / "ddcolor_artistic.onnx")
         env["PHOTO_ARCHIVE_MODELS_DIR"] = str(work / "models")
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],

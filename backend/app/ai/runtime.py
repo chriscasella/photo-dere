@@ -37,22 +37,16 @@ class ModelInfo:
 
 MODELS: dict[str, ModelInfo] = {m.key: m for m in [
     ModelInfo(
-        key="ddcolor_modelscope", task="colorize", file="ddcolor_modelscope.onnx",
-        title="Natural", description="Realistic, restrained colours. Best for most photos.",
-        name="DDColor (modelscope)", version="1.0", license="Apache-2.0",
-        source="https://huggingface.co/piddnad/ddcolor_modelscope",
-    ),
-    ModelInfo(
         key="ddcolor_artistic", task="colorize", file="ddcolor_artistic.onnx",
-        title="Vivid", description="Richer, bolder colours. Worth a try if Natural looks flat.",
+        title="Natural", description="Realistic, gentle colours with fewer odd patches. Best for most photos.",
         name="DDColor (artistic)", version="1.0", license="Apache-2.0",
         source="https://huggingface.co/piddnad/ddcolor_artistic",
     ),
     ModelInfo(
-        key="ddcolor_paper_tiny", task="colorize", file="ddcolor_paper_tiny.onnx",
-        title="Quick", description="A smaller model: much faster on slow computers, less accurate.",
-        name="DDColor (tiny)", version="1.0", license="Apache-2.0",
-        source="https://huggingface.co/piddnad/ddcolor_paper_tiny",
+        key="ddcolor_modelscope", task="colorize", file="ddcolor_modelscope.onnx",
+        title="Vivid", description="Brighter, bolder colours. Worth a try if Natural looks flat.",
+        name="DDColor (modelscope)", version="1.0", license="Apache-2.0",
+        source="https://huggingface.co/piddnad/ddcolor_modelscope",
     ),
 ]}
 
@@ -111,6 +105,10 @@ def _create(path: Path, device: str) -> Any:
         providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
     else:
         opts.intra_op_num_threads = _physical_cores()
+        # Without the arena, peak memory for the large models drops by about
+        # 1 GB (measured: 2.8 GB -> 1.9 GB), which matters on 8 GB computers.
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
         providers = ["CPUExecutionProvider"]
     return ort.InferenceSession(str(path), sess_options=opts, providers=providers)
 

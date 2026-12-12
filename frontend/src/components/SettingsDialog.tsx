@@ -9,6 +9,7 @@ import {
   type PackInfo,
 } from "../api";
 import { pickFolder, pickModelFile } from "../native";
+import { getTheme, setTheme, type ThemeChoice } from "../theme";
 
 interface Props {
   onClose: () => void;
@@ -85,6 +86,7 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
       <div className="modal-backdrop">
         <div className="modal settings-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
           <h2 id={titleId}>Settings</h2>
+          <AppearanceSection />
           {error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}
           <div className="actions end"><button className="btn" onClick={onClose}>Close</button></div>
         </div>
@@ -107,6 +109,8 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !confirming && onClose()}>
       <div className="modal settings-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <h2 id={titleId}>Settings</h2>
+
+        <AppearanceSection />
 
         <section className="settings-section">
           <h3>AI Photo Tools</h3>
@@ -460,5 +464,33 @@ function PromptEditor({ s, onSave }: { s: AiSettings; onSave: (p: Partial<Record
       ))}
       <button className="btn" disabled={!changed} onClick={() => onSave(drafts)}>Save Instructions</button>
     </div>
+  );
+}
+
+const THEMES: { key: ThemeChoice; label: string; hint: string }[] = [
+  { key: "light", label: "Light", hint: "Dark text on a light background" },
+  { key: "dark", label: "Dark", hint: "Light text on a dark background, easier on the eyes at night" },
+  { key: "system", label: "Match Windows", hint: "Follows the light or dark setting in Windows" },
+];
+
+function AppearanceSection() {
+  const [theme, setChoice] = useState<ThemeChoice>(getTheme);
+  const choose = (t: ThemeChoice) => {
+    setTheme(t);
+    setChoice(t);
+  };
+  return (
+    <section className="settings-section">
+      <h3>Appearance</h3>
+      <div className="theme-picker" role="radiogroup" aria-label="Appearance">
+        {THEMES.map((t) => (
+          <label key={t.key} className={`theme-option${theme === t.key ? " selected" : ""}`} title={t.hint}>
+            <input type="radio" name="appearance" checked={theme === t.key} onChange={() => choose(t.key)} />
+            <span className={`theme-swatch ${t.key}`} aria-hidden="true"><i /><i /><i /></span>
+            <span>{t.label}</span>
+          </label>
+        ))}
+      </div>
+    </section>
   );
 }

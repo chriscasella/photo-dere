@@ -138,7 +138,7 @@ def main() -> int:
         width=1280,
         height=860,
         min_size=(900, 600),
-        background_color="#F7F5F2",
+        background_color="#ECEEEA",
         text_select=True,
     )
 

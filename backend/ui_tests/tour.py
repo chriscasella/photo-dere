@@ -431,6 +431,33 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     page.wait_for_timeout(400)
     shot("23-ai-colorized")
 
+    # Dark mode: chosen in Settings, applied at once, remembered after a restart.
+    page.keyboard.press("Escape")  # leaves the comparison
+    page.keyboard.press("Escape")  # closes the viewer
+    expect(page.locator(".viewer")).to_be_hidden()
+    html = page.locator("html")
+    expect(html).to_have_attribute("data-theme", "light")  # headless Edge reports a light Windows theme
+    page.get_by_role("button", name="⚙ Settings").click()
+    settings = page.get_by_role("dialog", name="Settings")
+    expect(settings.get_by_role("radio", name="Match Windows")).to_be_checked()
+    settings.get_by_text("Dark", exact=True).click()
+    expect(html).to_have_attribute("data-theme", "dark")
+    page.wait_for_timeout(300)
+    shot("24-settings-dark")
+    settings.get_by_role("button", name="Done").click()
+    page.reload()
+    expect(html).to_have_attribute("data-theme", "dark")
+    expect(page.locator(".tile").first).to_be_visible()
+    page.wait_for_timeout(500)
+    shot("25-library-dark")
+    page.locator(".tile").nth(1).click()
+    page.wait_for_timeout(500)
+    shot("26-viewer-dark")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="⚙ Settings").click()
+    page.get_by_role("dialog", name="Settings").get_by_text("Match Windows", exact=True).click()
+    expect(html).to_have_attribute("data-theme", "light")
+
 
 def remove_tree(path: Path) -> None:
     """Windows releases a killed process's files a moment after it exits."""

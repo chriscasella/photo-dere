@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Check, X } from "lucide-react";
 import { faceUrl, facesApi, type PhotoFace } from "../api";
+import NameInput from "./NameInput";
 
 interface Props {
   photoId: number;
@@ -15,7 +16,6 @@ export default function FacesStrip({ photoId, people, names, onPeopleChanged }: 
   const [naming, setNaming] = useState<number | null>(null);
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const listId = useId();
   const peopleKey = people.join("\n");
 
   const load = useCallback(() => {
@@ -59,17 +59,13 @@ export default function FacesStrip({ photoId, people, names, onPeopleChanged }: 
                 </button>
               </span>
             ) : naming === f.id ? (
-              <form className="face-form" onSubmit={(e) => {
-                e.preventDefault();
-                if (typed.trim()) void act(facesApi.name([f.id], typed.trim()));
-              }}>
-                <input autoFocus list={listId} value={typed} placeholder="Name" aria-label="Who is this?"
-                       onChange={(e) => setTyped(e.target.value)}
-                       onKeyDown={(e) => e.key === "Escape" && setNaming(null)} />
+              <div className="face-form">
+                <NameInput autoFocus value={typed} onChange={setTyped} suggestions={names} label="Who is this?" placeholder="Name"
+                           onPick={(name) => void act(facesApi.name([f.id], name))} onEscape={() => setNaming(null)} />
                 <button type="button" className="btn link" onClick={() => void act(facesApi.ignore(f.id), false)}>
                   Don't ask about this face
                 </button>
-              </form>
+              </div>
             ) : f.suggestion ? (
               <span className="face-guess">
                 <span className={f.suggestion.likely ? "" : "muted"}>{f.suggestion.name}?</span>
@@ -90,7 +86,6 @@ export default function FacesStrip({ photoId, people, names, onPeopleChanged }: 
           </li>
         ))}
       </ul>
-      <datalist id={listId}>{names.map((n) => <option key={n} value={n} />)}</datalist>
       {error && <p className="error">{error}</p>}
     </div>
   );

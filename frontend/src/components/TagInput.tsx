@@ -158,7 +158,7 @@ export default function TagInput({ values, onChange, suggestions, placeholder, l
 }
 
 /** Bold the part that matches what was typed. */
-function Highlight({ text, typed }: { text: string; typed: string }) {
+export function Highlight({ text, typed }: { text: string; typed: string }) {
   const lower = text.toLowerCase();
   const q = typed.toLowerCase();
   let at = lower.startsWith(q) ? 0 : -1;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Check } from "lucide-react";
 import { faceUrl, facesApi, type FaceGroup, type FaceRef, type PersonSuggestions } from "../api";
+import NameInput from "./NameInput";
 
 export type ReviewTarget =
   | { kind: "person"; personId: number }
@@ -18,7 +19,6 @@ interface Props {
 export default function FaceReview({ target, names, onClose, onNamed }: Props) {
   const titleId = useId();
   const nameId = useId();
-  const listId = useId();
   const [data, setData] = useState<PersonSuggestions | null>(null);
   const [likely, setLikely] = useState<FaceRef[]>(target.kind === "group" ? target.group.faces : []);
   const [maybe, setMaybe] = useState<FaceRef[]>([]);
@@ -127,10 +127,8 @@ export default function FaceReview({ target, names, onClose, onNamed }: Props) {
             {target.kind === "group" && (
               <div className="field">
                 <label htmlFor={nameId}>Name</label>
-                <input id={nameId} list={listId} value={name} autoFocus autoComplete="off"
-                       placeholder="e.g. Aunt Rose" onChange={(e) => setName(e.target.value)}
-                       onKeyDown={(e) => e.key === "Enter" && void confirm()} />
-                <datalist id={listId}>{otherNames.map((n) => <option key={n} value={n} />)}</datalist>
+                <NameInput id={nameId} value={name} autoFocus suggestions={otherNames} label="Name" placeholder="e.g. Aunt Rose"
+                           onChange={setName} onPick={(_name, fromList) => { if (!fromList) void confirm(); }} />
               </div>
             )}
             <div className="face-scroll">

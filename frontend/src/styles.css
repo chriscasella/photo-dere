@@ -833,6 +833,7 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .face-name .face-x:hover { background: #3a2a2a; color: #ff9b8f; }
 .details .face-who, .details .face-form .btn.link { color: #8fb0ff; font-size: 0.9rem; }
 .face-form { display: grid; gap: 0.2rem; }
+.face-form .suggestions { min-width: 220px; }
 .details .face-form input { width: 160px; margin-left: 0; min-height: 36px; background: #1f2328; border-color: #3a4049; }
 
 /* Places */

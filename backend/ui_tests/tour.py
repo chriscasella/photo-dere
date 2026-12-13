@@ -334,6 +334,22 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     on_map = api("/api/map/photos")
     assert len(on_map["photos"]) == 3 and on_map["unplaced"] == 22, on_map
 
+    # A place used before is offered first while typing, with its spot on the map.
+    select_tile(4)
+    bar.get_by_role("button", name="Set place").click()
+    dialog = page.get_by_role("dialog", name="Set the place of 1 photo")
+    dialog.get_by_role("combobox", name="Where were they taken?").press_sequentially("clev")
+    used = page.get_by_role("listbox").get_by_role("option").first
+    expect(used).to_contain_text("Cleveland, Ohio")
+    expect(used).to_contain_text("On 2 photos")
+    shot("12b-place-used-before")
+    used.click()
+    expect(dialog.get_by_role("combobox", name="Where were they taken?")).to_have_value("Cleveland, Ohio")
+    expect(dialog.get_by_text("They'll be shown at this place on the map.")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_be_hidden()
+    select_tile(4)
+
     sidebar.get_by_role("button", name=re.compile("^Map")).click()
     cluster = page.locator(".leaflet-marker-icon .map-cluster").first
     expect(cluster).to_be_visible(timeout=10_000)

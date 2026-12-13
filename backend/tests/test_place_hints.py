@@ -162,6 +162,15 @@ def test_trashed_photos_are_left_out(client):
     assert 6 not in suggested(client, "lake erie")[0]
 
 
+def test_places_used_before_are_offered_most_used_first(client):
+    place(client, [3], "lake erie ")  # another spelling of the same place, without a spot
+    used = client.get("/api/places/used").json()["places"]
+    assert used == [
+        {"name": "Lake Erie", "count": 3, "point": {"lat": 41.5, "lon": -81.7, "precision": "town"}},
+        {"name": "Grandma's house", "count": 1, "point": None},
+    ]
+
+
 def test_empty_name_is_refused(client):
     r = client.post("/api/places/apply", json={"photo_ids": [3], "name": "  "}, headers=H)
     assert r.status_code == 400

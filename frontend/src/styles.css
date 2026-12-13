@@ -481,6 +481,9 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .suggestions li.active { background: var(--accent-soft); color: var(--accent-ink); }
 .details .suggestions li.active { background: #2a3550; color: #fff; }
 .suggestions li small { display: block; font-size: 0.8rem; opacity: 0.8; }
+.suggestions li.used > svg { flex: none; opacity: 0.6; }
+.suggestions li.after-used { border-top: 1px solid var(--border); margin-top: 4px; }
+.details .suggestions li.after-used { border-top-color: #343941; }
 .suggestions li.extra { border-top: 1px solid var(--border); margin-top: 4px; border-radius: 0 0 8px 8px; color: var(--accent); justify-content: flex-start; gap: 0.5rem; }
 .details .suggestions li.extra { border-top-color: #343941; color: var(--stage-accent); }
 .suggestions kbd { font: inherit; font-size: 0.72rem; font-weight: 650; padding: 0 0.4rem; border-radius: 5px; border: 1px solid currentColor; opacity: 0.7; }

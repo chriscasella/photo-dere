@@ -683,6 +683,11 @@ def places_overview():
     return placematch.overview(require_archive())
 
 
+@app.get("/api/places/used")
+def places_used():
+    return {"places": placematch.used_names(require_archive())}
+
+
 @app.post("/api/places/scan")
 def places_scan():
     job_id = placematch.ensure_scan(require_archive())

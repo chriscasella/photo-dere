@@ -654,8 +654,16 @@ export interface PhotoPlaceSuggestion {
   why: PlaceWhy;
 }
 
+/** A place already written on photos, offered while typing a place. */
+export interface UsedPlace {
+  name: string;
+  count: number;
+  point: MapPoint | null; // where it's usually put on the map
+}
+
 export const placesApi = {
   overview: () => request<PlacesOverview>("GET", "/api/places/known"),
+  used: () => request<{ places: UsedPlace[] }>("GET", "/api/places/used"),
   scan: () => request<{ job_id: number | null }>("POST", "/api/places/scan"),
   groups: () => request<{ groups: PlaceGroup[] }>("GET", "/api/places/groups"),
   suggestions: (key: string) => request<PlaceSuggestions>("GET", `/api/places/suggestions?key=${encodeURIComponent(key)}`),

@@ -388,6 +388,29 @@ def _place_out(d: _Photos, k: int) -> dict[str, Any]:
             "cover": {"id": int(d.ids[cover]), "v": d.v[cover]}}
 
 
+def used_names(archive: Archive) -> list[dict[str, Any]]:
+    """Every place written on a photo so far, most used first: offered while
+    typing a place, with the spot it's usually put at on the map."""
+    names: dict[str, Counter] = {}
+    spots: dict[str, Counter] = {}
+    with archive.db() as conn:
+        for name, lat, lon, precision in conn.execute(
+            f"SELECT TRIM(p.location), p.place_lat, p.place_lon, p.place_precision FROM photos p "
+            f"WHERE {LIVE} AND TRIM(COALESCE(p.location, '')) <> ''"
+        ):
+            k = places.key(name)
+            names.setdefault(k, Counter())[name] += 1
+            if lat is not None:
+                spots.setdefault(k, Counter())[(lat, lon, precision)] += 1
+    out = []
+    for k, spellings in names.items():
+        spot = spots[k].most_common(1)[0][0] if k in spots else None
+        out.append({"name": spellings.most_common(1)[0][0], "count": sum(spellings.values()),
+                    "point": {"lat": spot[0], "lon": spot[1], "precision": spot[2]} if spot else None})
+    out.sort(key=lambda p: (-p["count"], p["name"].lower()))
+    return out
+
+
 def overview(archive: Archive) -> dict[str, Any]:
     """The named places with how many photos might also be there, and how the
     look at photos is going."""

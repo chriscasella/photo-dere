@@ -104,6 +104,11 @@ export default function PlaceField({ location, place, onSave }: Props) {
         value={text}
         onChange={setText}
         onPick={pick}
+        onPickUsed={(name, point) => {
+          setText(name);
+          setPicking(false);
+          onSave({ location: name, ...(point ? { place: point } : {}) });
+        }}
         onCommit={() => text.trim() !== location && onSave({ location: text.trim() })}
         label="Where was it taken?"
         placeholder="Search for a town, state or country"

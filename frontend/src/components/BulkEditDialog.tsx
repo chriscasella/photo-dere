@@ -116,6 +116,7 @@ export default function BulkEditDialog({ count, facets, focus, onApply, onClose 
                 placeholder="Search for a town, state or country"
                 onChange={(text) => { setLocation(text); setPlace(null); }}
                 onPick={(p) => { setLocation(placeName(p)); setPlace({ lat: p.lat, lon: p.lon, precision: p.precision }); }}
+                onPickUsed={(name, point) => { setLocation(name); setPlace(point); }}
               />
               <p className="field-hint muted">
                 {place

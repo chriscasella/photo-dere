@@ -140,6 +140,10 @@ export default function PlaceReview({ target, known, onClose, onPlaced }: Props)
                     setName(placeName(p));
                     setPoint({ lat: p.lat, lon: p.lon, precision: p.precision });
                   }}
+                  onPickUsed={(n, p) => {
+                    setName(n);
+                    setPoint(p);
+                  }}
                 />
                 {others.length > 0 && (
                   <div className="place-quick" aria-label="Places you've used">

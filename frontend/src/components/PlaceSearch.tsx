@@ -1,11 +1,13 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { MapPin } from "lucide-react";
-import { mapApi, type PlaceResult } from "../api";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { History, MapPin } from "lucide-react";
+import { mapApi, placesApi, type MapPoint, type PlaceResult, type UsedPlace } from "../api";
 
 interface Props {
   value: string;
   onChange: (text: string) => void;
   onPick: (place: PlaceResult) => void;
+  /** Offer places already written on photos first; picking one gives its name and usual spot. */
+  onPickUsed?: (name: string, point: MapPoint | null) => void;
   onCommit?: () => void; // left the box without picking from the list
   label: string;
   placeholder?: string;
@@ -14,6 +16,7 @@ interface Props {
 }
 
 const KIND: Record<PlaceResult["kind"], string> = { town: "Town", region: "State or region", country: "Country" };
+const MAX_USED = 5;
 
 /** How a picked place is written on the photo: "Cleveland, Ohio" or "Ohio, United States". */
 export function placeName(p: PlaceResult): string {
@@ -22,14 +25,39 @@ export function placeName(p: PlaceResult): string {
   return within && within !== p.name ? `${p.name}, ${within}` : p.name;
 }
 
-/** A search box for places, using the place list bundled with the app. */
-export default function PlaceSearch({ value, onChange, onPick, onCommit, label, placeholder, extra, autoFocus }: Props) {
+/** Used places whose name, or any word in it, starts with what was typed; whole-name matches first. */
+export function matchUsed(typed: string, used: UsedPlace[]): UsedPlace[] {
+  const q = typed.trim().toLowerCase();
+  if (!q) return [];
+  const starts: UsedPlace[] = [];
+  const words: UsedPlace[] = [];
+  for (const u of used) {
+    const lower = u.name.toLowerCase();
+    if (lower.startsWith(q)) starts.push(u);
+    else if (lower.split(/[\s,\-'.()]+/).some((w) => w.startsWith(q))) words.push(u);
+  }
+  return [...starts, ...words].slice(0, MAX_USED);
+}
+
+/** A search box for places: places used before, then the place list bundled with the app. */
+export default function PlaceSearch({ value, onChange, onPick, onPickUsed, onCommit, label, placeholder, extra, autoFocus }: Props) {
   const listId = useId();
   const [results, setResults] = useState<PlaceResult[]>([]);
+  const [used, setUsed] = useState<UsedPlace[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [typed, setTyped] = useState(false); // only search after the person types, not for a saved value
   const picking = useRef(false);
+  const offerUsed = !!onPickUsed;
+
+  // Fetched on focus, so a place just written on another photo is offered here too.
+  const loadUsed = () => {
+    if (offerUsed) placesApi.used().then((r) => setUsed(r.places), () => undefined);
+  };
+  useEffect(() => {
+    if (autoFocus) loadUsed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!typed || value.trim().length < 2) {
@@ -41,7 +69,6 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
       mapApi.search(value).then((r) => {
         if (cancelled) return;
         setResults(r.places);
-        setActive(0);
       }, () => undefined);
     }, 180);
     return () => {
@@ -50,14 +77,24 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
     };
   }, [value, typed]);
 
-  const options = results.length + (extra ? 1 : 0);
-  const showList = open && typed && (results.length > 0 || (!!extra && value.trim().length >= 2));
+  const usedMatches = useMemo(() => (typed ? matchUsed(value, used) : []), [typed, value, used]);
+  // A town already listed as a used place isn't listed twice.
+  const places = useMemo(() => {
+    const seen = new Set(usedMatches.map((u) => u.name.toLowerCase()));
+    return results.filter((r) => !seen.has(placeName(r).toLowerCase()));
+  }, [results, usedMatches]);
+
+  const nUsed = usedMatches.length;
+  const options = nUsed + places.length + (extra ? 1 : 0);
+  const showList = open && typed && (nUsed > 0 || places.length > 0 || (!!extra && value.trim().length >= 2));
+  const at = Math.min(active, Math.max(options - 1, 0));
 
   function choose(i: number) {
     picking.current = true;
     setOpen(false);
     setTyped(false);
-    if (i < results.length) onPick(results[i]);
+    if (i < nUsed) onPickUsed?.(usedMatches[i].name, usedMatches[i].point);
+    else if (i < nUsed + places.length) onPick(places[i - nUsed]);
     else extra?.onChoose();
     window.setTimeout(() => (picking.current = false), 0);
   }
@@ -66,13 +103,13 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
     if (e.key === "ArrowDown" && options) {
       e.preventDefault();
       setOpen(true);
-      setActive((a) => (a + 1) % options);
+      setActive((at + 1) % options);
     } else if (e.key === "ArrowUp" && options) {
       e.preventDefault();
-      setActive((a) => (a - 1 + options) % options);
+      setActive((at - 1 + options) % options);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (showList) choose(active);
+      if (showList) choose(at);
       else e.currentTarget.blur();
     } else if (e.key === "Escape" && showList) {
       e.stopPropagation();
@@ -80,6 +117,21 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
       setOpen(false);
     }
   }
+
+  const option = (i: number, content: React.ReactNode, className = "") => (
+    <li
+      key={i}
+      id={`${listId}-${i}`}
+      role="option"
+      aria-selected={i === at}
+      className={`${className}${i === at ? " active" : ""}`.trim() || undefined}
+      onMouseDown={(e) => e.preventDefault()}
+      onMouseEnter={() => setActive(i)}
+      onClick={() => choose(i)}
+    >
+      {content}
+    </li>
+  );
 
   return (
     <div className="combo place-search">
@@ -93,13 +145,15 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
           aria-autocomplete="list"
           aria-expanded={showList}
           aria-controls={listId}
-          aria-activedescendant={showList ? `${listId}-${active}` : undefined}
+          aria-activedescendant={showList ? `${listId}-${at}` : undefined}
           autoComplete="off"
           autoFocus={autoFocus}
+          onFocus={loadUsed}
           onChange={(e) => {
             onChange(e.target.value);
             setTyped(true);
             setOpen(true);
+            setActive(0);
           }}
           onKeyDown={onKeyDown}
           onBlur={() => {
@@ -110,40 +164,31 @@ export default function PlaceSearch({ value, onChange, onPick, onCommit, label, 
       </div>
       {showList && (
         <ul className="suggestions" id={listId} role="listbox" aria-label={`${label}: matching places`}>
-          {results.map((r, i) => (
-            <li
-              key={r.id}
-              id={`${listId}-${i}`}
-              role="option"
-              aria-selected={i === active}
-              className={i === active ? "active" : undefined}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setActive(i)}
-              onClick={() => choose(i)}
-            >
-              <span>
-                {r.name}
-                <small>{[r.kind === "town" ? r.region : "", r.country].filter((x) => x && x !== r.name).join(", ") || KIND[r.kind]}</small>
-              </span>
-              {r.kind !== "town" && <small>{KIND[r.kind]}</small>}
-            </li>
-          ))}
-          {extra && (
-            <li
-              id={`${listId}-${results.length}`}
-              role="option"
-              aria-selected={active === results.length}
-              className={`extra${active === results.length ? " active" : ""}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setActive(results.length)}
-              onClick={() => choose(results.length)}
-            >
-              <MapPin size={16} aria-hidden="true" /> {extra.label}
-            </li>
+          {usedMatches.map((u, i) =>
+            option(i, (
+              <>
+                <span>
+                  {u.name}
+                  <small>On {u.count.toLocaleString()} {u.count === 1 ? "photo" : "photos"}</small>
+                </span>
+                <History size={16} aria-label="Used before" />
+              </>
+            ), "used"),
           )}
+          {places.map((r, j) =>
+            option(nUsed + j, (
+              <>
+                <span>
+                  {r.name}
+                  <small>{[r.kind === "town" ? r.region : "", r.country].filter((x) => x && x !== r.name).join(", ") || KIND[r.kind]}</small>
+                </span>
+                {r.kind !== "town" && <small>{KIND[r.kind]}</small>}
+              </>
+            ), nUsed > 0 && j === 0 ? "after-used" : ""),
+          )}
+          {extra && option(nUsed + places.length, <><MapPin size={16} aria-hidden="true" /> {extra.label}</>, "extra")}
         </ul>
       )}
     </div>
   );
 }
-

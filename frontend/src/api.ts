@@ -86,6 +86,7 @@ export interface PhotoDetail {
   width: number | null;
   height: number | null;
   imported_at: string;
+  albums?: { id: number; name: string }[];
 }
 
 export type PhotoUpdate = Partial<
@@ -124,10 +125,12 @@ export interface Filters {
   tag: number | null;
   decade: number | null;
   missing: Missing;
+  album: number | null; // inside one album
 }
 
-export const NO_FILTERS: Filters = { q: "", person: null, tag: null, decade: null, missing: "" };
+export const NO_FILTERS: Filters = { q: "", person: null, tag: null, decade: null, missing: "", album: null };
 
+/** Narrowing what's shown (an album isn't a filter: it's where you are). */
 export const hasFilters = (f: Filters) =>
   !!(f.q.trim() || f.person !== null || f.tag !== null || f.decade !== null || f.missing);
 
@@ -150,6 +153,7 @@ function photoQuery(sort: SortOrder, f: Filters) {
   if (f.tag !== null) params.set("tag", String(f.tag));
   if (f.decade !== null) params.set("decade", String(f.decade));
   if (f.missing) params.set("missing", f.missing);
+  if (f.album !== null) params.set("album", String(f.album));
   return params.toString();
 }
 
@@ -687,3 +691,36 @@ export function placeWhy(why: PlaceWhy, place: string): string {
       return `Looks like photos taken at ${place}`;
   }
 }
+
+// --- Albums ------------------------------------------------------------------------
+
+export interface AlbumPerson {
+  email: string;
+  name: string;
+}
+
+export interface Album {
+  id: number;
+  name: string;
+  description: string;
+  count: number;
+  cover: Cover | null;
+  people: number; // how many people it's shared with
+  created_at: string;
+  updated_at: string;
+  shared_with?: AlbumPerson[]; // only when fetched on its own
+}
+
+export const albumsApi = {
+  list: () => request<{ albums: Album[] }>("GET", "/api/albums"),
+  get: (id: number) => request<Album>("GET", `/api/albums/${id}`),
+  create: (name: string, photoIds: number[] = [], description = "") =>
+    request<Album>("POST", "/api/albums", { name, description, photo_ids: photoIds }),
+  update: (id: number, changes: { name?: string; description?: string; cover_photo_id?: number }) =>
+    request<Album>("PATCH", `/api/albums/${id}`, changes),
+  remove: (id: number) => request<{ ok: boolean }>("DELETE", `/api/albums/${id}`),
+  changePhotos: (id: number, add: number[], remove: number[] = []) =>
+    request<{ added: number; removed: number; album: Album }>("POST", `/api/albums/${id}/photos`, { add, remove }),
+  setPeople: (id: number, people: AlbumPerson[]) => request<Album>("PUT", `/api/albums/${id}/people`, { people }),
+  knownPeople: () => request<{ people: AlbumPerson[] }>("GET", "/api/albums-people"),
+};

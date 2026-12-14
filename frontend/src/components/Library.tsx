@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CalendarDays, Download, FolderPlus, MapPin, Search, Tag, Trash2, Undo2, UserPlus, X,
+  Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, ImageMinus, ImageUp, MapPin, Search, Tag, Trash2,
+  Undo2, UserPlus, X,
 } from "lucide-react";
 import {
+  albumsApi,
   api,
   hasFilters,
   isActive,
   NO_FILTERS,
   thumbUrl,
   safetyApi,
+  type Album,
   type AppStateInfo,
   type BackupStatus,
   type BulkEdit,
@@ -23,6 +26,9 @@ import {
 } from "../api";
 import { pickFiles, pickFolder } from "../native";
 import { parentOf } from "../paths";
+import AddToAlbumDialog from "./AddToAlbumDialog";
+import AlbumEditDialog from "./AlbumEditDialog";
+import AlbumsView from "./AlbumsView";
 import BackupDialog from "./BackupDialog";
 import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
@@ -34,6 +40,7 @@ import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
 import SettingsDialog from "./SettingsDialog";
 import Sidebar, { type View } from "./Sidebar";
+import MenuButton from "./MenuButton";
 import Viewer from "./Viewer";
 
 interface Props {
@@ -79,6 +86,10 @@ export default function Library({ info }: Props) {
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [albums, setAlbums] = useState<Album[] | null>(null);
+  const [album, setAlbum] = useState<Album | null>(null); // the album open in Albums
+  const [addToAlbumOpen, setAddToAlbumOpen] = useState(false);
+  const [albumEdit, setAlbumEdit] = useState<{ album: Album | null } | null>(null);
   const [aiVersion, setAiVersion] = useState(0);
   const aiChanged = useCallback(() => setAiVersion((v) => v + 1), []);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
@@ -98,7 +109,8 @@ export default function Library({ info }: Props) {
   const anchor = useRef<number | null>(null);
 
   const trashView = view === "trash";
-  const gridView = view === "photos" || view === "needs" || view === "trash";
+  const albumView = view === "albums" && album !== null;
+  const gridView = view === "photos" || view === "needs" || view === "trash" || albumView;
 
   const reloadPhotos = useCallback(() => {
     if (!gridView) return;
@@ -111,6 +123,10 @@ export default function Library({ info }: Props) {
   const refreshMeta = useCallback(() => {
     api.facets().then(setFacets, () => {});
     api.lastChange().then((r) => setLastChange(r.last), () => {});
+    albumsApi.list().then((r) => {
+      setAlbums(r.albums);
+      setAlbum((open) => (open ? r.albums.find((a) => a.id === open.id) ?? null : null));
+    }, () => {});
   }, []);
 
   useEffect(reloadPhotos, [reloadPhotos]);
@@ -190,7 +206,8 @@ export default function Library({ info }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen) return;
+      if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen ||
+          addToAlbumOpen || albumEdit) return;
       if (selected.size > 0) clearSelection();
     };
     window.addEventListener("keydown", onKey);
@@ -201,8 +218,63 @@ export default function Library({ info }: Props) {
     if (next !== view) setPhotos(null);
     setViewer(null);
     setView(next);
-    if (next === "photos") setFilters((f) => ({ ...f, missing: "", ...patch }));
-    else if (next === "needs") setFilters((f) => ({ ...f, missing: f.missing || "date", ...patch }));
+    if (next === "albums") {
+      setAlbum(null);
+      setFilters((f) => ({ ...f, album: null }));
+    }
+    if (next === "photos") setFilters((f) => ({ ...f, missing: "", album: null, ...patch }));
+    else if (next === "needs") setFilters((f) => ({ ...f, missing: f.missing || "date", album: null, ...patch }));
+  }
+
+  /** Show one album's photos, with the usual grid, viewer and selection. */
+  function openAlbum(a: Album) {
+    setPhotos(null);
+    setViewer(null);
+    setView("albums");
+    setAlbum(a);
+    setSearch("");
+    setFilters({ ...NO_FILTERS, album: a.id });
+  }
+
+  async function removeFromAlbum(ids: number[]) {
+    if (!album || ids.length === 0) return;
+    try {
+      const r = await albumsApi.changePhotos(album.id, [], ids);
+      const gone = new Set(ids);
+      setPhotos((ps) => ps && ps.filter((p) => !gone.has(p.id)));
+      clearSelection();
+      notify(`Took ${plural(r.removed)} out of “${r.album.name}”. ${r.removed === 1 ? "It's" : "They're"} still in Photos.`);
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function useAsCover(id: number) {
+    if (!album) return;
+    try {
+      await albumsApi.update(album.id, { cover_photo_id: id });
+      clearSelection();
+      notify(`That photo is now the cover of “${album.name}”.`);
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function deleteAlbum(a: Album) {
+    const ok = window.confirm(
+      `Delete the album “${a.name}”?\n\nThe photos in it stay in your archive; only the album goes.`,
+    );
+    if (!ok) return;
+    try {
+      await albumsApi.remove(a.id);
+      goTo("albums");
+      notify(`Deleted the album “${a.name}”. Its photos are still in Photos.`);
+      refreshMeta();
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   async function startImport(paths: string[] | null) {
@@ -399,7 +471,7 @@ export default function Library({ info }: Props) {
   const total = facets?.total ?? info.archive?.photo_count ?? 0;
   const filtering = hasFilters({ ...filters, missing: "" });
   const selecting = trashView || selected.size > 0;
-  const grouping: Grouping = view !== "photos" ? "none" : sort === "date" ? "year" : "added";
+  const grouping: Grouping = view !== "photos" && !albumView ? "none" : sort === "date" ? "year" : "added";
   const selectedIds = () => photos?.filter((p) => selected.has(p.id)).map((p) => p.id) ?? [];
 
   const notifications = (
@@ -491,8 +563,27 @@ export default function Library({ info }: Props) {
       );
     }
     const titles: Record<View, string> = {
-      photos: "Photos", people: "People", years: "Years", map: "Map", needs: "Needs details", trash: "Recently deleted",
+      photos: "Photos", albums: "Albums", people: "People", years: "Years", map: "Map", needs: "Needs details", trash: "Recently deleted",
     };
+    if (albumView && album) {
+      return (
+        <div className="topbar">
+          <button className="btn ghost icon" aria-label="All albums" title="All albums" onClick={() => goTo("albums")}>
+            <ArrowLeft size={20} aria-hidden="true" />
+          </button>
+          <h1 className="album-title">{album.name}</h1>
+          <MenuButton label="Album options" className="btn ghost icon" align="left" items={[
+            { label: "Rename…", onSelect: () => setAlbumEdit({ album }) },
+            { label: "Delete album…", danger: true, separatorBefore: true, onSelect: () => void deleteAlbum(album) },
+          ]}>
+            <Ellipsis size={20} aria-hidden="true" />
+          </MenuButton>
+          <span className="spacer" />
+          {undoButton}
+          {notifications}
+        </div>
+      );
+    }
     return (
       <div className="topbar">
         {view === "photos" ? searchBox : <h1>{titles[view]}</h1>}
@@ -537,6 +628,18 @@ export default function Library({ info }: Props) {
           </div>
         );
       }
+      if (albumView) {
+        return (
+          <div className="center-fill">
+            <div className="empty">
+              <div className="empty-icon"><AlbumIcon size={30} aria-hidden="true" /></div>
+              <h2>This album is empty</h2>
+              <p className="lead">Go to Photos, select the photos you want here, and choose Add to album.</p>
+              <button className="btn primary large" onClick={() => goTo("photos")}>Go to Photos</button>
+            </div>
+          </div>
+        );
+      }
       if (emptyDone) {
         return (
           <div className="center-fill">
@@ -572,7 +675,10 @@ export default function Library({ info }: Props) {
         grouping={grouping}
         selecting={selecting}
         selected={selected}
-        onOpen={(index) => setViewer({ list: null, index, back: view === "needs" ? "Needs details" : view === "trash" ? "Recently deleted" : "All photos" })}
+        onOpen={(index) => setViewer({
+          list: null, index,
+          back: view === "needs" ? "Needs details" : view === "trash" ? "Recently deleted" : albumView && album ? album.name : "All photos",
+        })}
         onToggle={toggle}
       />
     );
@@ -580,6 +686,26 @@ export default function Library({ info }: Props) {
 
   function body() {
     switch (view) {
+      case "albums":
+        if (!albumView) {
+          return <AlbumsView albums={albums} onOpen={openAlbum} onNew={() => setAlbumEdit({ album: null })} />;
+        }
+        return (
+          <>
+            {album?.description && <p className="note album-about">{album.description}</p>}
+            <div className="filterbar">
+              <span className="count-text">{plural(count)}</span>
+              <span className="spacer" />
+              <select aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
+                <option value="date">By year taken</option>
+                <option value="imported_desc">Newest added first</option>
+                <option value="imported">Oldest added first</option>
+              </select>
+              {sizeControl}
+            </div>
+            {grid()}
+          </>
+        );
       case "people":
         return (
           <PeopleView
@@ -715,6 +841,7 @@ export default function Library({ info }: Props) {
         view={view}
         onView={(v) => goTo(v)}
         facets={facets}
+        albumCount={albums?.length}
         backup={backupStatus}
         onAddFiles={addFiles}
         onAddFolder={addFolder}
@@ -746,6 +873,16 @@ export default function Library({ info }: Props) {
                 <button className="btn" onClick={() => setBulk("tags")}><Tag size={18} aria-hidden="true" /> Add tags</button>
                 <button className="btn" onClick={() => setBulk("date")}><CalendarDays size={18} aria-hidden="true" /> Set date</button>
                 <button className="btn" onClick={() => setBulk("place")}><MapPin size={18} aria-hidden="true" /> Set place</button>
+                {albumView ? (
+                  <>
+                    {selected.size === 1 && (
+                      <button className="btn" onClick={() => void useAsCover([...selected][0])}><ImageUp size={18} aria-hidden="true" /> Use as cover</button>
+                    )}
+                    <button className="btn" onClick={() => void removeFromAlbum([...selected])}><ImageMinus size={18} aria-hidden="true" /> Remove from album</button>
+                  </>
+                ) : (
+                  <button className="btn" onClick={() => setAddToAlbumOpen(true)}><AlbumIcon size={18} aria-hidden="true" /> Add to album</button>
+                )}
                 <button className="btn" onClick={() => setExportOpen(true)}><Download size={18} aria-hidden="true" /> Export</button>
                 <button className="btn danger-text" onClick={() => deletePhotos([...selected])}><Trash2 size={18} aria-hidden="true" /> Delete</button>
               </>
@@ -779,6 +916,35 @@ export default function Library({ info }: Props) {
             setJobs((await api.jobs()).jobs);
           }}
           onClose={() => setExportOpen(false)}
+        />
+      )}
+
+      {addToAlbumOpen && (
+        <AddToAlbumDialog
+          photoIds={selectedIds()}
+          onDone={(a, added) => {
+            setAddToAlbumOpen(false);
+            clearSelection();
+            setToast(added ? `Added ${plural(added)} to “${a.name}”.` : `Those photos were already in “${a.name}”.`);
+            setToastDeleted(null);
+            setToastOpen(null);
+            refreshMeta();
+          }}
+          onClose={() => setAddToAlbumOpen(false)}
+        />
+      )}
+
+      {albumEdit && (
+        <AlbumEditDialog
+          album={albumEdit.album}
+          onDone={(a) => {
+            const isNew = !albumEdit.album;
+            setAlbumEdit(null);
+            refreshMeta();
+            if (isNew) openAlbum(a);
+            else setAlbum(a);
+          }}
+          onClose={() => setAlbumEdit(null)}
         />
       )}
 

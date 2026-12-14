@@ -20,7 +20,7 @@ from . import __version__, editing, imaging, importer, jobs, metadata, versions,
 from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the colorize job)
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
-from . import config, facematch, placematch, places, trash
+from . import albums, config, facematch, placematch, places, trash
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -247,9 +247,12 @@ def _fts_query(text: str) -> str | None:
 
 
 def _photo_filters(q: str, person: int | None, tag: int | None, decade: int | None, missing: str,
-                   trashed: bool) -> tuple[list[str], list]:
+                   trashed: bool, album: int | None = None) -> tuple[list[str], list]:
     where = ["p.trashed_at IS NOT NULL" if trashed else "p.trashed_at IS NULL", "p.is_back_scan = 0"]
     args: list = []
+    if album is not None:
+        where.append("p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)")
+        args.append(album)
     if match := _fts_query(q):
         where.append("p.id IN (SELECT rowid FROM photos_fts WHERE photos_fts MATCH ?)")
         args.append(match)
@@ -289,11 +292,12 @@ def list_photos(
     decade: int | None = None,
     missing: str = "",
     trashed: bool = False,
+    album: int | None = None,
 ):
     order = _SORTS.get(sort, _SORTS["imported"])
     if trashed:
         order = f"p.trashed_at DESC, {order}"
-    where, args = _photo_filters(q, person, tag, decade, missing, trashed)
+    where, args = _photo_filters(q, person, tag, decade, missing, trashed, album)
     with require_archive().db() as conn:
         rows = conn.execute(
             "SELECT p.id, p.sha256, p.title, p.fuzzy_date_display, p.width, p.height, "
@@ -385,6 +389,8 @@ def _photo_row(archive: Archive, photo_id: int):
 def get_photo(photo_id: int):
     with require_archive().db() as conn:
         detail = metadata.photo_detail(conn, photo_id)
+        if detail is not None:
+            detail["albums"] = albums.albums_of(conn, photo_id)
     if detail is None:
         raise HTTPException(404, "That photo isn't in the archive.")
     return detail
@@ -582,6 +588,91 @@ def photo_thumb(photo_id: int):
 @app.get("/api/photos/{photo_id}/preview")
 def photo_preview(photo_id: int):
     return _display_file(photo_id, "preview")
+
+
+# --- Albums -----------------------------------------------------------------------
+
+
+def _album_call(fn, *args, **kwargs):
+    try:
+        with require_archive().db() as conn:
+            return fn(conn, *args, **kwargs)
+    except albums.AlbumNotFound:
+        raise HTTPException(404, "That album doesn't exist any more.")
+    except albums.AlbumError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/albums")
+def list_albums():
+    return {"albums": _album_call(albums.list_albums)}
+
+
+class AlbumCreate(BaseModel):
+    name: str
+    description: str = ""
+    photo_ids: list[int] = []
+
+
+@app.post("/api/albums")
+def create_album(req: AlbumCreate):
+    album_id = _album_call(albums.create, req.name, req.description, req.photo_ids)
+    return _album_call(albums.get_album, album_id)
+
+
+@app.get("/api/albums/{album_id}")
+def get_album(album_id: int):
+    return _album_call(albums.get_album, album_id)
+
+
+class AlbumUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    cover_photo_id: int | None = None
+
+
+@app.patch("/api/albums/{album_id}")
+def update_album(album_id: int, req: AlbumUpdate):
+    _album_call(albums.update, album_id, **req.model_dump(exclude_none=True))
+    return _album_call(albums.get_album, album_id)
+
+
+@app.delete("/api/albums/{album_id}")
+def delete_album(album_id: int):
+    _album_call(albums.delete, album_id)
+    return {"ok": True}
+
+
+class AlbumPhotos(BaseModel):
+    add: list[int] = []
+    remove: list[int] = []
+
+
+@app.post("/api/albums/{album_id}/photos")
+def change_album_photos(album_id: int, req: AlbumPhotos):
+    added = _album_call(albums.add_photos, album_id, req.add)
+    removed = _album_call(albums.remove_photos, album_id, req.remove)
+    return {"added": added, "removed": removed, "album": _album_call(albums.get_album, album_id)}
+
+
+class AlbumPerson(BaseModel):
+    email: str
+    name: str = ""
+
+
+class AlbumPeople(BaseModel):
+    people: list[AlbumPerson]
+
+
+@app.put("/api/albums/{album_id}/people")
+def set_album_people(album_id: int, req: AlbumPeople):
+    _album_call(albums.set_people, album_id, [p.model_dump() for p in req.people])
+    return _album_call(albums.get_album, album_id)
+
+
+@app.get("/api/albums-people")
+def album_people_known():
+    return {"people": _album_call(albums.known_people)}
 
 
 # --- Faces ------------------------------------------------------------------------

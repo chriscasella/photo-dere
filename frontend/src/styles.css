@@ -309,9 +309,10 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 
 /* Floating bar: what you can do with the selected photos */
 .selection-bar {
-  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 6;
+  position: absolute; left: 50%; bottom: 22px; translate: -50% 0; z-index: 6;
   display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; padding: 6px; border-radius: 30px;
-  background: #1a1d22; color: #eef0f3; box-shadow: 0 12px 32px rgba(20, 24, 30, 0.3); max-width: calc(100% - 32px);
+  background: #1a1d22; color: #eef0f3; box-shadow: 0 12px 32px rgba(20, 24, 30, 0.3);
+  width: max-content; max-width: calc(100% - 32px); /* left: 50% would otherwise cap it at half the width */
   animation: rise 0.16s ease-out;
 }
 :root[data-theme="dark"] .selection-bar { background: #2e333b; }
@@ -333,6 +334,25 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .cover-card > span { color: var(--muted); font-size: 0.88rem; margin-top: -0.3rem; }
 .decade-label { font-size: 2rem; font-weight: 750; color: #fff; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); position: absolute; left: 0.9rem; bottom: 0.6rem; }
 .cover-img.decade { position: relative; aspect-ratio: 4 / 3; }
+/* Albums */
+.cover-img.album { position: relative; aspect-ratio: 4 / 3; }
+.cover-card.new-album .cover-img { background: var(--surface); border: 2px dashed var(--border-strong); color: var(--accent); }
+.cover-card.new-album:hover .cover-img { border-color: var(--accent); background: var(--accent-soft); }
+.album-badge {
+  position: absolute; left: 0.5rem; bottom: 0.5rem; display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 650;
+  background: rgba(15, 17, 20, 0.72); color: #fff; backdrop-filter: blur(4px);
+}
+.topbar h1.album-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50vw; }
+.note.album-about { color: var(--text-2); font-size: 1rem; white-space: pre-line; }
+.nav-item .count.badge { color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 0 0.45rem; font-weight: 700; min-width: 1.4rem; text-align: center; }
+.album-choices { max-height: 46vh; overflow-y: auto; padding: 2px; }
+.album-choices .choice { align-items: center; }
+.album-choices .choice input[type="radio"] { margin-top: 0; }
+.album-choices .choice input[type="text"] { margin-top: 0.4rem; width: 100%; height: auto; }
+.album-choices .choice > span:last-child { flex: 1; min-width: 0; }
+.album-choice-thumb { width: 56px; height: 42px; border-radius: 8px; overflow: hidden; background: var(--tile-bg); display: grid; place-items: center; color: var(--accent); flex: none; }
+.album-choice-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cover-img.decade::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgba(0,0,0,0.5), transparent 55%); }
 .cover-img.decade .decade-label { z-index: 1; }
 
@@ -353,7 +373,7 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 
 /* Toast */
 .toast {
-  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); z-index: 38;
+  position: fixed; bottom: 1.5rem; left: 50%; translate: -50% 0; z-index: 38;
   display: flex; align-items: center; gap: 0.7rem; padding: 0.5rem 0.5rem 0.5rem 1.15rem;
   background: #1f2329; color: #fff; border-radius: 26px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
   font-weight: 600; max-width: calc(100% - 3rem); animation: rise 0.16s ease-out;

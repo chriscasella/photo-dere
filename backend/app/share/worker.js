@@ -36,6 +36,18 @@ const SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
 };
 
+// What each kind of file is served as, whatever it was stored with.
+const TYPES = {
+  html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8", svg: "image/svg+xml", webp: "image/webp", jpg: "image/jpeg",
+  png: "image/png", woff2: "font/woff2", txt: "text/plain; charset=utf-8",
+};
+
+function typeFor(path) {
+  const m = path.match(/\.([a-z0-9]+)$/i);
+  return (m && TYPES[m[1].toLowerCase()]) || null;
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -135,11 +147,13 @@ export async function visitor(request, env) {
 
 // --- Pages ------------------------------------------------------------------------------
 
-async function asset(request, env, path) {
+async function asset(request, env, path, cache = "no-store") {
   const res = await env.ASSETS.fetch(new Request(new URL(path, request.url), { headers: request.headers }));
-  if (!res.ok) return res;
+  if (!res.ok && res.status !== 304) return res;
   const out = new Response(res.body, res);
-  out.headers.set("Cache-Control", "no-store");
+  const type = typeFor(path);
+  if (type) out.headers.set("Content-Type", type);
+  if (cache) out.headers.set("Cache-Control", cache);
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) out.headers.set(k, v);
   return out;
 }
@@ -222,6 +236,6 @@ export default {
     }
     if (path.startsWith("/albums/")) return notFound(env);
 
-    return env.ASSETS.fetch(request);
+    return asset(request, env, path + url.search, null);
   },
 };

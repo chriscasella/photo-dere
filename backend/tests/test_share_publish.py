@@ -34,6 +34,7 @@ class FakeCloudflare:
         self.enabled: dict[str, dict] = {}
         self.stored: set[str] = set()
         self.uploaded: list[str] = []
+        self.types: dict[str, str] = {}  # stored file → the type Cloudflare will serve it as
         self.sessions: dict[str, dict] = {}
         self.events: list[str] = []
         self._n = 0
@@ -126,6 +127,8 @@ class FakeCloudflare:
         if path == f"{a}/workers/assets/upload":
             jwt = headers["Authorization"].removeprefix("Bearer ")
             session = self.sessions[jwt]
+            for n, ctype in re.findall(rb'name="([0-9a-f]{32})"[^\r]*\r\nContent-Type: ([^\r]+)', body):
+                self.types[n.decode()] = ctype.decode()
             names = re.findall(rb'name="([0-9a-f]{32})"', body)
             for n in names:
                 self.stored.add(n.decode())
@@ -293,6 +296,13 @@ def test_publish_update_and_take_down(client, fake):
     secret = acl[slug]["secret"]
     files = fake.site()["files"]
     assert f"/s/{secret}/index.html" in files
+    # Cloudflare serves each file with the type it was uploaded with.
+    type_of = lambda path: fake.types[files[path]["hash"]]  # noqa: E731
+    assert type_of(f"/s/{secret}/index.html").startswith("text/html")
+    assert type_of("/assets/home.html").startswith("text/html")
+    assert type_of("/assets/app.js").startswith("text/javascript")
+    assert type_of("/assets/site.css").startswith("text/css")
+    assert all(type_of(p) == "image/webp" for p in files if p.startswith(f"/s/{secret}/p/"))
     assert sum(p.startswith(f"/s/{secret}/p/") for p in files) == 3
     assert fake.policy_emails() == ["amy@example.com", "dad@example.com"]
     s = client.get("/api/share").json()["albums"][str(lake)]

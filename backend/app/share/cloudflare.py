@@ -284,7 +284,8 @@ class Cloudflare:
                 if cancelled():
                     raise InterruptedError()
                 f = by_hash[h]
-                batch.append(Part(h, base64.b64encode(f.read()), "application/octet-stream", h))
+                # Cloudflare serves each file with the type it was uploaded with.
+                batch.append(Part(h, base64.b64encode(f.read()), f.content_type, h))
                 batch_bytes += f.size
                 if batch_bytes >= UPLOAD_BATCH_BYTES:
                     send()

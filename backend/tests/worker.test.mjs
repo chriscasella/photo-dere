@@ -100,3 +100,18 @@ test("other files are served as uploaded", async () => {
   assert.equal(css.status, 200);
   assert.equal((await call(e, keys, "/api/whatever", { email: "ruth@example.com" })).status, 404);
 });
+
+test("pages are served as web pages, whatever type the files were stored with", async () => {
+  const untyped = { fetch: async (req) => {
+    const r = await assetsFrom(files).fetch(req);
+    return new Response(r.body, { status: r.status, headers: { "Content-Type": "application/octet-stream" } });
+  } };
+  const e = makeEnv({ keys, acl: ACL, assets: untyped, db: new FakeD1() });
+  for (const path of ["/", "/albums/lake/"]) {
+    const r = await call(e, keys, path, { email: "ruth@example.com" });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("Content-Type"), "text/html; charset=utf-8", path);
+  }
+  const css = await call(e, keys, "/assets/site.css", { email: "ruth@example.com" });
+  assert.equal(css.headers.get("Content-Type"), "text/css; charset=utf-8");
+});

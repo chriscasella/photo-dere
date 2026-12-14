@@ -43,6 +43,22 @@ class SiteError(Exception):
     """The site can't be built; the message says why, in plain words."""
 
 
+# What each kind of file is served as. Cloudflare serves a file with the type
+# it was uploaded with, so this must be right before upload.
+CONTENT_TYPES = {
+    "html": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8",
+    "js": "text/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8",
+    "svg": "image/svg+xml",
+    "webp": "image/webp",
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "woff2": "font/woff2",
+    "txt": "text/plain; charset=utf-8",
+}
+
+
 @dataclass
 class SiteFile:
     path: str  # where it's served, e.g. /s/<secret>/p/<hash>.webp
@@ -55,10 +71,19 @@ class SiteFile:
         return self.data if self.data is not None else self.source.read_bytes()  # type: ignore[union-attr]
 
     @property
+    def ext(self) -> str:
+        name = self.path.rsplit("/", 1)[-1]
+        return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+    @property
+    def content_type(self) -> str:
+        return CONTENT_TYPES.get(self.ext, "application/octet-stream")
+
+    @property
     def hash(self) -> str:
-        """The 32-hex-digit content name Cloudflare asks for."""
-        ext = self.path.rsplit(".", 1)[-1] if "." in self.path.rsplit("/", 1)[-1] else ""
-        return hashlib.sha256(f"{self.sha256}.{ext}".encode()).hexdigest()[:32]
+        """The 32-hex-digit content name Cloudflare asks for. It covers the
+        type too: Cloudflare keeps the type with the stored file."""
+        return hashlib.sha256(f"{self.sha256}.{self.ext}|{self.content_type}".encode()).hexdigest()[:32]
 
 
 @dataclass

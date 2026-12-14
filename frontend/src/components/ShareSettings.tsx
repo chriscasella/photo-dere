@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { api, shareApi, type Job, type ShareStatus } from "../api";
+import { addressIsNew, api, NEW_ADDRESS_NOTE, shareApi, type Job, type ShareStatus } from "../api";
 
 /** Watch one of the website's background jobs until it finishes. */
 export function useShareJob(jobId: number | null, onDone: (job: Job) => void) {
@@ -133,6 +133,7 @@ export default function ShareSettings({ onChanged, scrollTo }: { onChanged?: () 
           {lastJob?.status === "done" && lastJob.type === "share_setup" && (
             <p className="field-hint ok" role="status">The family website is ready. Open an album and choose Share online.</p>
           )}
+          {addressIsNew(s) && <p className="field-hint muted">{NEW_ADDRESS_NOTE}</p>}
           {failed && <p className="error" role="alert">{failed}</p>}
           {!s.has_token && (
             <div className="pack-card">

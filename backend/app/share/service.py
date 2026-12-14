@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -140,6 +141,7 @@ def status(archive: Archive) -> dict[str, Any]:
         "title": cfg.get("title") if cfg else None,
         "owners": cfg.get("owners", []) if cfg else [],
         "account": cfg.get("account_name") if cfg else None,
+        "address_created_at": cfg.get("address_created_at") if cfg else None,
         "check_on_open": bool(cfg and cfg.get("check_on_open")),
         "publishing": publishing,
         "albums": shared,
@@ -169,13 +171,8 @@ def run_setup(ctx: JobContext) -> dict:
     ctx.progress(0.15, "Checking the website address…", force=True)
     sub = cf.workers_subdomain(account["id"])
     if not sub:
-        try:
-            sub = cf.set_workers_subdomain(account["id"], script)
-        except CloudflareError as e:
-            raise NeedsSetup(
-                "Cloudflare needs a workers.dev address first. In the Cloudflare dashboard, open "
-                "Workers & Pages once and choose an address, then try again."
-            ) from e
+        sub = choose_address(cf, account["id"], cfg["title"])
+        cfg["address_created_at"] = now_iso()
     cfg["url"] = f"https://{script}.{sub}.workers.dev"
 
     ctx.progress(0.25, "Turning on sign-in with an email code…", force=True)
@@ -196,6 +193,27 @@ def run_setup(ctx: JobContext) -> dict:
 
     publish(ctx, cfg, cf, start=0.45)
     return {"url": cfg["url"]}
+
+
+def choose_address(cf: Cloudflare, account: str, title: str) -> str:
+    """The account's workers.dev address, named after the website
+    ("Casella Family Photos" → casella-family-photos.workers.dev). These are
+    shared by everyone on Cloudflare, so a taken name gets a short ending."""
+    base = S.slug_for(title, set())[:40].strip("-")
+    if base in ("", "album"):
+        base = "family-photos"
+    last: CloudflareError | None = None
+    for name in (base, f"{base}-{secrets.token_hex(2)}", f"{base}-{secrets.token_hex(3)}"):
+        try:
+            return cf.set_workers_subdomain(account, name)
+        except CloudflareError as e:
+            if e.status in (401, 403):
+                raise
+            last = e
+    raise NeedsSetup(
+        "Cloudflare needs a workers.dev address first. In the Cloudflare dashboard, open "
+        "Workers & Pages once and choose an address, then try again."
+    ) from last
 
 
 # --- Publishing ---------------------------------------------------------------------------------
@@ -238,6 +256,12 @@ def publish(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, start: float =
     span = 1.0 - start
     step = lambda f, msg: ctx.progress(start + span * f, msg, force=True)  # noqa: E731
     account, script = cfg["account_id"], cfg["script"]
+    # The address may have been renamed in Cloudflare's dashboard since.
+    sub = cf.workers_subdomain(account)
+    if sub and cfg.get("url") != f"https://{script}.{sub}.workers.dev":
+        cfg["url"] = f"https://{script}.{sub}.workers.dev"
+        cfg["address_created_at"] = now_iso()
+        save_config(archive, cfg)
     if not cfg.get("app_id") or not cfg.get("aud"):
         step(0.0, "Protecting the website with sign-in…")
         protect_first(ctx, cfg, cf)

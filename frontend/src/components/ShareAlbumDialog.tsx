@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, Globe, Mail, X } from "lucide-react";
-import { albumsApi, megabytes, shareApi, type Album, type AlbumPerson, type ShareStatus } from "../api";
+import { addressIsNew, albumsApi, megabytes, NEW_ADDRESS_NOTE, shareApi, type Album, type AlbumPerson, type ShareStatus } from "../api";
 import { JobProgress, useShareJob } from "./ShareSettings";
 
 interface Props {
@@ -252,6 +252,7 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
                 <button className="btn small" disabled={!people.length} onClick={invite}>
                   <Mail size={16} aria-hidden="true" /> Email Invitation
                 </button>
+                {addressIsNew(share) && <p className="field-hint muted">{NEW_ADDRESS_NOTE}</p>}
               </div>
             )}
 

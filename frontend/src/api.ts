@@ -745,6 +745,7 @@ export interface ShareStatus {
   title: string | null;
   owners: string[];
   account: string | null;
+  address_created_at: string | null; // when Cloudflare made the workers.dev address
   check_on_open: boolean;
   publishing: boolean;
   albums: Record<string, ShareAlbumState>;
@@ -788,6 +789,16 @@ export const shareApi = {
 };
 
 export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove"];
+
+/** A brand-new workers.dev address needs a while before browsers can open it. */
+export const NEW_ADDRESS_NOTE =
+  "This website address is brand new. Cloudflare can take a while to get it ready: until then the link may show " +
+  "a \u201csecure connection\u201d error. Try again in a little while.";
+
+export function addressIsNew(s: ShareStatus | null): boolean {
+  const t = s?.address_created_at ? Date.parse(s.address_created_at) : NaN;
+  return !Number.isNaN(t) && Date.now() - t < 24 * 3600 * 1000;
+}
 
 /** "3.4 MB", "820 KB": sizes of uploads, which are smaller than downloads. */
 export function megabytes(bytes: number): string {

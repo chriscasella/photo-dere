@@ -22,6 +22,7 @@ class FakeCloudflare:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self.subdomain: str | None = "chris"
+        self.taken_subdomains: set[str] = set()
         self.team: str | None = "family.cloudflareaccess.com"
         self.fail: dict[tuple[str, str], tuple[int, int]] = {}  # (method, path regex) -> (status, code)
         self.idps: list[dict] = []
@@ -62,6 +63,8 @@ class FakeCloudflare:
         if path == f"{a}/workers/subdomain":
             if method == "GET":
                 return (200, {"subdomain": self.subdomain}) if self.subdomain else (404, None)
+            if data["subdomain"] in self.taken_subdomains:
+                return 409, None
             self.subdomain = data["subdomain"]
             return 200, {"subdomain": self.subdomain}
         if path == f"{a}/access/organizations":
@@ -356,6 +359,21 @@ def test_answers_are_fetched_then_deleted_from_cloudflare(client, fake):
     client.post(f"/api/share/answers/{joe['id']}", json={"status": "used"}, headers=H)
     assert [a["id"] for a in client.get("/api/share/answers").json()["answers"]] == [stray["id"]]
     assert client.get("/api/share").json()["new_answers"] == 1
+
+
+def test_new_address_is_named_after_the_website(client, fake):
+    fake.subdomain = None
+    fake.taken_subdomains = {"casella-family-photos"}
+    _connect(client, fake)
+    s = client.get("/api/share").json()
+    assert re.fullmatch(r"https://family-photos-[0-9a-f]{6}\.casella-family-photos-[0-9a-f]{4}\.workers\.dev", s["url"]), s["url"]
+    assert s["address_created_at"]
+
+    # Renamed in Cloudflare's dashboard: the next update notices.
+    fake.subdomain = "casella"
+    job = _wait(client, client.post("/api/share/publish", headers=H).json()["job_id"])
+    assert job["status"] == "done", job
+    assert client.get("/api/share").json()["url"].endswith(".casella.workers.dev")
 
 
 def test_setup_explains_what_to_fix(client, fake):

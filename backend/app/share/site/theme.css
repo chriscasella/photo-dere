@@ -1,0 +1,92 @@
+/* The desktop app's colors, so the family website looks like the app.
+ * Kept in step with frontend/src/styles.css by tests/test_share_site.py. */
+@font-face {
+  font-family: "Figtree Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url(/assets/fonts/figtree-latin-ext-wght-normal.woff2) format("woff2-variations");
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: "Figtree Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url(/assets/fonts/figtree-latin-wght-normal.woff2) format("woff2-variations");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #eceef1;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e6e9ee;
+  --text: #1a1d22;
+  --text-2: #3a4049;
+  --muted: #5f6773;
+  --border: #dfe2e7;
+  --border-strong: #c5cad2;
+  --accent: #2d5bd7;
+  --accent-hover: #2349b8;
+  --accent-text: #ffffff;
+  --accent-soft: #e6edfc;
+  --accent-ink: #1f45a8;
+  --tile-bg: #dde1e6;
+  --ok: #23713a;
+  --ok-soft: #e2f2e6;
+  --warn: #8a5300;
+  --warn-dot: #d97a00;
+  --warn-soft: #fbf0d9;
+  --bad: #b02a22;
+  --bad-soft: #fbe7e5;
+  --danger: #c0352c;
+  --danger-hover: #9e2a22;
+  --focus: #e8a317;
+  --shadow-sm: 0 1px 2px rgba(20, 24, 30, 0.08);
+  --shadow-md: 0 4px 14px rgba(20, 24, 30, 0.14);
+  --shadow-lg: 0 16px 44px -8px rgba(20, 24, 30, 0.3);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111316;
+    --surface: #1a1d22;
+    --surface-2: #242830;
+    --surface-3: #2e333b;
+    --text: #eef0f3;
+    --text-2: #d3d8de;
+    --muted: #a3abb6;
+    --border: #2d3239;
+    --border-strong: #454c56;
+    --accent: #7aa2ff;
+    --accent-hover: #9db8ff;
+    --accent-text: #0b1530;
+    --accent-soft: #23304d;
+    --accent-ink: #c3d3ff;
+    --tile-bg: #262a31;
+    --ok: #7fd39b;
+    --ok-soft: #1b3324;
+    --warn: #f0c060;
+    --warn-dot: #e6a23c;
+    --warn-soft: #3a2f17;
+    --bad: #ff9b8f;
+    --bad-soft: #3e2422;
+    --danger: #d0463c;
+    --danger-hover: #e05a50;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 18px 48px -8px rgba(0, 0, 0, 0.7);
+  }
+}
+:root {
+  --radius: 12px;
+  --radius-lg: 18px;
+  --stage: #0f1114;
+  --stage-2: #171a1f;
+  --stage-3: #22262c;
+  --stage-text: #eef0f3;
+  --stage-muted: #a3abb6;
+  --stage-accent: #9db8ff;
+}

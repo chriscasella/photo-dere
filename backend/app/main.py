@@ -21,6 +21,8 @@ from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the co
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
 from . import albums, config, facematch, placematch, places, trash
+from .share import cloudflare as share_cf, secret_store, service as share  # noqa: F401  (registers share jobs)
+from .share.site import SiteError, estimate as share_estimate
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
 from .paths import default_archive_root, frontend_dist
@@ -639,8 +641,11 @@ def update_album(album_id: int, req: AlbumUpdate):
 
 @app.delete("/api/albums/{album_id}")
 def delete_album(album_id: int):
+    archive = require_archive()
+    was_online = share.take_down(archive, album_id)
     _album_call(albums.delete, album_id)
-    return {"ok": True}
+    job_id = _share_publish(archive) if was_online else None
+    return {"ok": True, "job_id": job_id}
 
 
 class AlbumPhotos(BaseModel):
@@ -673,6 +678,202 @@ def set_album_people(album_id: int, req: AlbumPeople):
 @app.get("/api/albums-people")
 def album_people_known():
     return {"people": _album_call(albums.known_people)}
+
+
+# --- Sharing albums online -------------------------------------------------------------
+# Nothing here contacts Cloudflare unless the person connected sharing and
+# pressed a button (publish, take down, fetch answers, disconnect).
+
+SHARE_JOBS = ("share_setup", "share_publish", "share_remove")
+
+
+def _share_job(archive: Archive) -> dict | None:
+    with archive.db() as conn:
+        row = conn.execute(
+            f"SELECT id, type FROM jobs WHERE type IN ({','.join('?' * len(SHARE_JOBS))}) "
+            "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1", SHARE_JOBS,
+        ).fetchone()
+    return {"id": row["id"], "type": row["type"]} if row else None
+
+
+def _share_publish(archive: Archive) -> int:
+    """Start putting the website up to date. A queued one already covers it;
+    a running one may have missed the latest change, so another follows it."""
+    with archive.db() as conn:
+        queued = conn.execute(
+            "SELECT id FROM jobs WHERE type IN ('share_publish', 'share_setup') AND status = 'queued' LIMIT 1"
+        ).fetchone()
+    if queued:
+        return int(queued["id"])
+    job_id = jobs.enqueue(archive, "share_publish", {})
+    state.runner.wake()
+    return job_id
+
+
+def _share_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except share.NotConnected as e:
+        raise HTTPException(409, str(e))
+    except share_cf.CloudflareError as e:
+        raise HTTPException(502, str(e))
+    except (albums.AlbumError, SiteError) as e:
+        raise HTTPException(400, str(e))
+    except albums.AlbumNotFound:
+        raise HTTPException(404, "That album doesn't exist any more.")
+
+
+@app.get("/api/share")
+def share_status():
+    archive = require_archive()
+    return {**share.status(archive), "job": _share_job(archive), "token_url": share_cf.TOKEN_URL}
+
+
+class ShareSetup(BaseModel):
+    token: str | None = None
+    title: str = "Family Photos"
+    owners: list[str] = []
+
+
+@app.post("/api/share/setup")
+def share_setup(req: ShareSetup):
+    """Connect to Cloudflare and make (or repair) the family website. The
+    token is kept on this computer only, never in the archive or a job."""
+    archive = require_archive()
+    owners = _share_call(share.clean_owners, req.owners)
+    title = " ".join(req.title.split())[:80] or "Family Photos"
+    if req.token and req.token.strip():
+        token = req.token.strip()
+        if len(token) < 20 or any(c.isspace() for c in token):
+            raise HTTPException(400, "That doesn't look like a Cloudflare token. Copy it again from Cloudflare.")
+        secret_store.save(token)
+    elif not secret_store.load():
+        raise HTTPException(400, "Paste the token from Cloudflare first.")
+    if _share_job(archive) is not None:
+        raise HTTPException(409, "The family website is busy. Please wait for it to finish.")
+    job_id = jobs.enqueue(archive, "share_setup", {"title": title, "owners": owners})
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+class ShareSettings(BaseModel):
+    title: str | None = None
+    owners: list[str] | None = None
+    check_on_open: bool | None = None
+
+
+@app.patch("/api/share")
+def share_settings(req: ShareSettings):
+    archive = require_archive()
+    cfg = share.config(archive)
+    if not cfg:
+        raise HTTPException(409, "Sharing online isn't set up yet.")
+    changed = False
+    if req.title is not None:
+        title = " ".join(req.title.split())[:80] or "Family Photos"
+        changed |= title != cfg.get("title")
+        cfg["title"] = title
+    if req.owners is not None:
+        owners = _share_call(share.clean_owners, req.owners)
+        changed |= owners != cfg.get("owners")
+        cfg["owners"] = owners
+    if req.check_on_open is not None:
+        cfg["check_on_open"] = req.check_on_open
+    share.save_config(archive, cfg)
+    job_id = _share_publish(archive) if changed and cfg.get("app_id") else None
+    return {**share.status(archive), "job_id": job_id}
+
+
+@app.delete("/api/share")
+def share_disconnect(delete_site: bool = True, forget_token: bool = True):
+    """Take the family website down (and forget the token), or just forget
+    the token on this computer and leave the website as it is."""
+    archive = require_archive()
+    if delete_site:
+        if share.config(archive) is None:
+            if forget_token:
+                secret_store.forget()
+            return {"job_id": None}
+        if not secret_store.load():
+            raise HTTPException(409, "Paste the token again first, so the app can take the website down.")
+        if _share_job(archive) is not None:
+            raise HTTPException(409, "The family website is busy. Please wait for it to finish.")
+        job_id = jobs.enqueue(archive, "share_remove", {"forget_token": forget_token})
+        state.runner.wake()
+        return {"job_id": job_id}
+    secret_store.forget()
+    return {"job_id": None}
+
+
+@app.post("/api/share/publish")
+def share_publish_all():
+    archive = require_archive()
+    cfg = share.config(archive)
+    if not cfg or not cfg.get("app_id"):
+        raise HTTPException(409, "Sharing online isn't set up yet. Open Settings → Sharing online.")
+    return {"job_id": _share_publish(archive)}
+
+
+@app.get("/api/albums/{album_id}/share-estimate")
+def album_share_estimate(album_id: int, include_originals: bool = True):
+    archive = require_archive()
+    _album_call(albums.get_album, album_id)
+    return _share_call(share_estimate, archive, album_id, include_originals)
+
+
+class AlbumPublish(BaseModel):
+    include_originals: bool = True
+
+
+@app.post("/api/albums/{album_id}/publish")
+def album_publish(album_id: int, req: AlbumPublish):
+    archive = require_archive()
+    cfg = share.config(archive)
+    if not cfg or not cfg.get("app_id"):
+        raise HTTPException(409, "Sharing online isn't set up yet. Open Settings → Sharing online.")
+    with archive.db() as conn:
+        album = _share_call(albums.get_album, conn, album_id)
+    if not album["shared_with"]:
+        raise HTTPException(400, "Add at least one person to share this album with.")
+    if not album["count"]:
+        raise HTTPException(400, "This album has no photos yet.")
+    _share_call(share.want_online, archive, album_id, req.include_originals)
+    return {"job_id": _share_publish(archive)}
+
+
+@app.post("/api/albums/{album_id}/unpublish")
+def album_unpublish(album_id: int):
+    archive = require_archive()
+    was_online = share.take_down(archive, album_id)
+    return {"job_id": _share_publish(archive) if was_online else None}
+
+
+@app.post("/api/share/answers/fetch")
+def share_fetch_answers():
+    archive = require_archive()
+    new = _share_call(share.fetch_answers, archive)
+    with archive.db() as conn:
+        waiting = conn.execute("SELECT COUNT(*) FROM family_answers WHERE status = 'new'").fetchone()[0]
+    return {"new": new, "waiting": waiting}
+
+
+@app.get("/api/share/answers")
+def share_answers(include_done: bool = False):
+    with require_archive().db() as conn:
+        return {"answers": share.list_answers(conn, include_done)}
+
+
+class AnswerStatus(BaseModel):
+    status: str
+
+
+@app.post("/api/share/answers/{answer_id}")
+def share_mark_answer(answer_id: int, req: AnswerStatus):
+    if req.status not in ("new", "used", "dismissed"):
+        raise HTTPException(400, "Unknown answer status.")
+    with require_archive().db() as conn:
+        share.mark_answer(conn, answer_id, req.status)
+    return {"ok": True}
 
 
 # --- Faces ------------------------------------------------------------------------

@@ -206,8 +206,9 @@ def static_version() -> str:
     return h.hexdigest()[:12]
 
 
-def build(archive: Archive, title: str, answers: bool = True) -> Site:
-    """Build every album that is (or is about to be) online."""
+def build(archive: Archive, title: str, answers: bool = True, with_albums: bool = True) -> Site:
+    """Build every album that is (or is about to be) online. Without albums:
+    just the website itself, for the very first, not yet protected, upload."""
     site = Site()
     v = static_version()
     for name in STATIC:
@@ -221,7 +222,7 @@ def build(archive: Archive, title: str, answers: bool = True) -> Site:
         rows = conn.execute(
             "SELECT a.id, a.name, a.description, ap.slug, ap.secret, ap.include_originals "
             "FROM album_publish ap JOIN albums a ON a.id = ap.album_id WHERE ap.wanted = 1 ORDER BY a.id"
-        ).fetchall()
+        ).fetchall() if with_albums else []
         for row in rows:
             ids = albums.photo_ids(conn, row["id"])
             entries = []
@@ -252,6 +253,18 @@ def build(archive: Archive, title: str, answers: bool = True) -> Site:
                     "across all shared albums). Share fewer photos, or turn off “include originals”."
                 )
     return site
+
+
+def estimate(archive: Archive, album_id: int, include_originals: bool) -> dict[str, int]:
+    """How many photos, and roughly how many bytes, one album puts online
+    (to ask before uploading). Files already online count too: it's a ceiling."""
+    site = Site()
+    with archive.db() as conn:
+        ids = albums.photo_ids(conn, album_id)
+        for pid in ids:
+            photo = conn.execute("SELECT * FROM photos WHERE id = ?", (pid,)).fetchone()
+            _photo_entry(archive, conn, site, "estimate", photo, include_originals)
+    return {"photos": len(ids), "bytes": site.bytes}
 
 
 def content_hashes(archive: Archive, title: str) -> dict[int, str]:

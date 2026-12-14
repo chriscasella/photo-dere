@@ -8,7 +8,8 @@
 // name per album that only people the album is shared with are ever told.
 //
 // Settings (from the Family Photo Archive app when it publishes):
-//   ACL          JSON: { slug: { secret, name, count, cover, emails[] } }
+//   ACL          JSON: { slug: { secret, name, count, cover, emails[] } }; written into
+//                this file as DEPLOYED_ACL (settings are limited to 5 KB each)
 //   SITE_TITLE   shown at the top of every page
 //   TEAM_DOMAIN  <team>.cloudflareaccess.com, where Access's signing keys are
 //   ACCESS_AUD   this site's Access application tag
@@ -20,6 +21,7 @@ const MAX_BODY = 16 * 1024;
 const ANSWERS_PER_DAY = 200;
 const MAX_WAITING = 5000; // answers not yet fetched by the app, all together
 const CERT_TTL_MS = 60 * 60 * 1000;
+const DEPLOYED_ACL = null; // filled in when the app publishes
 
 let certCache = { at: 0, url: "", keys: null };
 let aclCache = { raw: null, acl: {} };
@@ -60,6 +62,7 @@ function escapeHtml(s) {
 }
 
 function acl(env) {
+  if (DEPLOYED_ACL) return DEPLOYED_ACL;
   if (aclCache.raw !== env.ACL) {
     let parsed = {};
     try {

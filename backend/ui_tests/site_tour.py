@@ -51,6 +51,11 @@ def build_site(work: Path, scans: Path) -> tuple[Path, Path]:
         for pid, (title, date, people, place, story) in zip(ids, DETAILS):
             metadata.apply_edit(conn, [pid], {"title": title, "date_text": date, "people": people,
                                               "location": place, "description": story})
+        # Spots on the map: three at the lake, the wedding in Albany.
+        for pid, spot in zip(ids, [(43.4183, -73.7116), (43.4201, -73.7098), (43.4255, -73.7140)]):
+            metadata.apply_edit(conn, [pid], {"place": {"lat": spot[0], "lon": spot[1], "precision": "exact"}})
+        metadata.apply_edit(conn, ids[4:6], {"location": "Albany, New York", "people": ["Mom", "Dad"],
+                                             "place": {"lat": 42.6526, "lon": -73.7562, "precision": "town"}})
         album = albums.create(conn, "Lake house summers", "Summers at the lake, 1955–1965.", ids)
         albums.set_people(conn, album, [{"email": "ruth@example.com", "name": "Ruth"}])
         other = albums.create(conn, "Mom and Dad's wedding", "", ids[4:7])
@@ -131,6 +136,68 @@ def tour(page: Page, shots: Path) -> None:
     expect(viewer).to_have_count(0)
     expect(page.locator(".grid-inner")).to_be_visible()
 
+    # Searching: by a name, then by a place, like the app.
+    search = page.get_by_role("searchbox", name="Search photos")
+    search.fill("grandma")
+    expect(page.locator(".tile")).to_have_count(2)
+    expect(page.locator(".filterbar .count-text")).to_have_text("2 of 14 photos")
+    assert "q=grandma" in page.url
+    page.wait_for_timeout(300)
+    shot("s05b-search-name")
+    search.fill("")
+    page.get_by_role("combobox", name="Person").select_option("Joe")
+    expect(page.locator(".tile")).to_have_count(3)
+    page.get_by_role("button", name="Clear", exact=True).click()
+    search.fill("lake george")
+    expect(page.locator(".tile")).to_have_count(3)
+    search.fill("no such thing")
+    expect(page.get_by_text("No photos match")).to_be_visible()
+    search.fill("")
+    expect(page.locator(".tile")).to_have_count(14)
+
+    # The map: the photos where they were taken, grouped like the app's Map.
+    page.get_by_role("button", name="Map").click()
+    expect(page.locator(".map-cluster").first).to_be_visible(timeout=15000)
+    expect(page.locator(".map-label").first).to_be_visible(timeout=15000)
+    expect(page.locator(".map-chip")).to_contain_text("9 photos have no place on the map")
+    for stray in ("false", "null", "undefined"):
+        expect(page.locator(".filterbar")).not_to_contain_text(stray)
+        expect(page.locator(".map-overlay")).not_to_contain_text(stray)
+    page.wait_for_timeout(1200)
+    shot("s05c-map")
+    page.locator(".map-cluster b", has_text="3").click()
+    card = page.locator(".map-card")
+    expect(card).to_be_visible()
+    expect(card.get_by_role("heading")).to_have_text("Lake George")
+    shot("s05d-map-card")
+    card.get_by_role("button", name="Show all 3").click()
+    expect(viewer).to_be_visible()
+    expect(viewer.locator(".counter")).to_have_text("1 of 3")
+    page.go_back()
+    expect(viewer).to_have_count(0)
+    assert "view=map" in page.url
+    page.get_by_role("button", name="Photos").click()
+    expect(page.locator(".tile")).to_have_count(14)
+
+    # Whoever shared the albums sees them all, and can search and map them all at once.
+    page.context.add_cookies([{"name": "as", "value": "me@example.com", "url": SITE}])
+    page.goto(SITE)
+    expect(page.locator(".cover-card")).to_have_count(2)
+    page.get_by_role("searchbox", name="Search photos").fill("albany")
+    expect(page.locator(".tile")).to_have_count(2)
+    # They're in both albums, and show once, under the first.
+    expect(page.locator(".group-head h2")).to_have_text(["Lake house summers"])
+    page.wait_for_timeout(300)
+    shot("s05e-home-search")
+    page.locator(".tile-open").first.click()
+    expect(viewer.get_by_text("In the album")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.get_by_role("searchbox", name="Search photos").fill("")
+    page.get_by_role("button", name="Map").click()
+    expect(page.locator(".map-cluster").first).to_be_visible(timeout=15000)
+    page.wait_for_timeout(1200)
+    shot("s05f-home-map")
+
     # Someone the album isn't shared with gets a polite "not here".
     page.context.add_cookies([{"name": "as", "value": "stranger@example.com", "url": SITE}])
     page.goto(SITE + "/albums/lake-house-summers/")
@@ -156,6 +223,11 @@ def tour(page: Page, shots: Path) -> None:
     page.mouse.wheel(0, 700)
     page.wait_for_timeout(300)
     shot("s10-phone-details")
+    page.keyboard.press("Escape")
+    page.goto(SITE + "/albums/lake-house-summers/?view=map")
+    expect(page.locator(".map-cluster").first).to_be_visible(timeout=15000)
+    page.wait_for_timeout(1200)
+    shot("s11-phone-map")
 
 
 def main() -> int:

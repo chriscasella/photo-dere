@@ -4,7 +4,8 @@ see which album.
 Only what an album shows goes online: the version of each photo shown in the
 album, at the ~2048px preview size already in the cache (no EXIF, so no GPS
 or file details), its thumbnail, and its title, date, place name, people and
-story. With "include originals", the original scan's preview goes too, for
+story. A photo with a place on the map goes up with that spot rounded to about
+a kilometre (two decimal places), so the website's map never pins a house. With "include originals", the original scan's preview goes too, for
 before and after. Originals and full-size files never leave the computer.
 
 Each album's files live under /s/<secret>/, a random name the website only
@@ -13,6 +14,7 @@ so a photo that hasn't changed is never uploaded twice."""
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
 import json
@@ -26,17 +28,22 @@ from typing import Any
 
 from PIL import Image
 
-from .. import albums, versions
+from .. import albums, places, versions
 from ..archive import Archive
 from ..export import AI_SUFFIX
 from ..metadata import photo_lists
+from ..paths import geodata_dir
 
 SITE_DIR = Path(__file__).with_name("site")
 # Workers static assets: 20,000 files a site on the free plan, 25 MiB each.
 MAX_FILES = 19_000
 MAX_FILE_BYTES = 25 * 1024 * 1024
-STATIC = ["theme.css", "site.css", "app.js", "icon.svg", "fonts/figtree-latin-wght-normal.woff2",
+STATIC = ["theme.css", "site.css", "app.js", "map.js", "map.css", "icon.svg", "fonts/figtree-latin-wght-normal.woff2",
           "fonts/figtree-latin-ext-wght-normal.woff2", "fonts/OFL.txt"]
+# The map's shapes (the same files the app draws its map from) and town names.
+MAP_DIR = "/assets/map"
+LABEL_MIN_POP = 10_000
+SPOT_DECIMALS = 2  # about a kilometre
 
 
 class SiteError(Exception):
@@ -56,6 +63,7 @@ CONTENT_TYPES = {
     "png": "image/png",
     "woff2": "font/woff2",
     "txt": "text/plain; charset=utf-8",
+    "gz": "application/gzip",
 }
 
 
@@ -209,6 +217,8 @@ def _photo_entry(archive: Archive, conn: sqlite3.Connection, site: Site, secret:
         "place": photo["location"],
         "people": people,
         "story": photo["description"],
+        "lat": round(photo["place_lat"], SPOT_DECIMALS) if photo["place_lat"] is not None else None,
+        "lon": round(photo["place_lon"], SPOT_DECIMALS) if photo["place_lon"] is not None else None,
         "ai": _ai_note(deriv),
         "src": p.path,
         "thumb": t.path,
@@ -231,6 +241,23 @@ def static_version() -> str:
     return h.hexdigest()[:12]
 
 
+def _gz_json(path: str, value: Any) -> SiteFile:
+    """JSON, gzipped the same way every time, so it's only uploaded when it changes."""
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    return _bytes_file(path, gzip.compress(raw, compresslevel=9, mtime=0))
+
+
+def _add_map(site: Site, spots: list[tuple[float, float]]) -> None:
+    """The map's shapes, and town names: the bigger towns everywhere and the
+    small ones around where the photos were taken."""
+    folder = geodata_dir() / "layers"
+    for name in places.LAYERS:
+        source = folder / f"{name}.json.gz"
+        if source.is_file():
+            site.add(_disk_file(f"{MAP_DIR}/{name}.json.gz", source))
+    site.add(_gz_json(f"{MAP_DIR}/labels.json.gz", places.towns(LABEL_MIN_POP, spots)))
+
+
 def build(archive: Archive, title: str, answers: bool = True, with_albums: bool = True) -> Site:
     """Build every album that is (or is about to be) online. Without albums:
     just the website itself, for the very first, not yet protected, upload."""
@@ -243,6 +270,7 @@ def build(archive: Archive, title: str, answers: bool = True, with_albums: bool 
     site.add(_bytes_file("/assets/home.html", _template("home.html", TITLE=html.escape(title), V=v).encode()))
     site.add(_bytes_file("/robots.txt", b"User-agent: *\nDisallow: /\n"))
 
+    spots: set[tuple[float, float]] = set()
     with archive.db() as conn:
         rows = conn.execute(
             "SELECT a.id, a.name, a.description, ap.slug, ap.secret, ap.include_originals "
@@ -266,6 +294,10 @@ def build(archive: Archive, title: str, answers: bool = True, with_albums: bool 
             page = _template("album.html", TITLE=html.escape(f"{row['name']} · {title}"), V=v,
                              DATA=json_for_html(data)).encode()
             site.add(_bytes_file(f"/s/{row['secret']}/index.html", page))
+            # The same, for searching and mapping every album at once from the list of albums.
+            site.add(_bytes_file(f"/s/{row['secret']}/album.json",
+                                 json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()))
+            spots.update((e["lat"], e["lon"]) for e in entries if e["lat"] is not None)
             emails = [p["email"] for p in albums.people(conn, row["id"])]
             site.albums.append(AlbumBuild(
                 album_id=row["id"], slug=row["slug"], secret=row["secret"], name=row["name"],
@@ -277,6 +309,7 @@ def build(archive: Archive, title: str, answers: bool = True, with_albums: bool 
                     f"That's more photos than the free website can hold (about {MAX_FILES // 2:,} photos "
                     "across all shared albums). Share fewer photos, or turn off “include originals”."
                 )
+    _add_map(site, sorted(spots))
     return site
 
 

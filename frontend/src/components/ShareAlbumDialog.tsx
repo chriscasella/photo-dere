@@ -285,7 +285,8 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
               </ul>
               <p className="muted">
                 Photos go up at viewing size, without the hidden file details (like GPS) and without your originals.
-                Titles, dates, places as words, names and stories go with them.
+                Titles, dates, places, names and stories go with them. Photos with a place show on a map,
+                pinned only roughly (to about a kilometre), never to the exact spot.
               </p>
               <div className="actions end">
                 <button className="btn" onClick={() => setConfirm(null)}>Cancel</button>

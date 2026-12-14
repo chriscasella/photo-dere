@@ -120,6 +120,27 @@ def labels(west: float, south: float, east: float, north: float, zoom: int, limi
     return [{"name": r["name"], "lat": r["lat"], "lon": r["lon"], "population": r["population"]} for r in rows]
 
 
+def towns(min_pop: int, near: list[tuple[float, float]] = (), radius: float = 0.3,
+          near_min_pop: int = 500) -> list[tuple[str, float, float, int]]:
+    """Town names for a map that can't ask for them (the family website): every
+    town of at least min_pop people, and smaller ones around the given spots.
+    Biggest first."""
+    if not available():
+        return []
+    db = _db()
+    rows = {(r["name"], r["lat"], r["lon"]): r["population"] for r in db.execute(
+        "SELECT name, lat, lon, population FROM places WHERE kind = 'town' AND population >= ?", (min_pop,))}
+    for lat, lon in sorted(set(near)):
+        for r in db.execute(
+            "SELECT name, lat, lon, population FROM places WHERE kind = 'town' AND population >= ? "
+            "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+            (near_min_pop, lat - radius, lat + radius, lon - radius, lon + radius),
+        ):
+            rows[(r["name"], r["lat"], r["lon"])] = r["population"]
+    return sorted(((n, round(la, 3), round(lo, 3), pop) for (n, la, lo), pop in rows.items()),
+                  key=lambda t: (-t[3], t[0], t[1], t[2]))
+
+
 def layer_path(name: str) -> Path | None:
     if name not in LAYERS:
         return None

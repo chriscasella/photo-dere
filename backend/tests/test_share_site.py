@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import re
 import time
@@ -68,7 +69,7 @@ def test_site_has_only_shared_albums_with_their_photos(client):
     secret = _publish(client, lake)
     client.patch(f"/api/photos/{client.ids[0]}", json={"title": "Porch", "date_text": "summer 1958", "people": ["Grandma"],
                                                        "location": "Lake George", "description": "Grandma's porch.",
-                                                       "place": {"lat": 43.4, "lon": -73.7, "precision": "exact"}},
+                                                       "place": {"lat": 43.41827, "lon": -73.71164, "precision": "exact"}},
                  headers=H)
 
     site = S.build(client.archive, "The Smith Family")
@@ -87,9 +88,19 @@ def test_site_has_only_shared_albums_with_their_photos(client):
     assert porch["date"] == "Summer 1958" and porch["year"] == 1958
     assert porch["people"] == ["Grandma"] and porch["place"] == "Lake George" and porch["story"] == "Grandma's porch."
     assert porch["original"] is None and porch["ai"] is None
-    # The place goes up as words only: never the spot on the map.
+    # The spot on the map goes up rounded to about a kilometre, never the exact one.
     page = site.files[f"/s/{secret}/index.html"].read().decode()
-    assert "43.4" not in page and "73.7" not in page
+    assert (porch["lat"], porch["lon"]) == (43.42, -73.71)
+    assert "43.418" not in page and "73.711" not in page
+    assert next(p for p in data["photos"] if p["title"] != "Porch")["lat"] is None
+    # The same details, for searching every album from the list of albums.
+    assert json.loads(site.files[f"/s/{secret}/album.json"].read()) == data
+    # The map: the app's shapes and town names, including small towns near the photos.
+    assert {f"/assets/map/{n}.json.gz" for n in ("land", "borders", "roads")} <= set(site.files)
+    assert "/assets/map.js" in site.files and "/assets/map.css" in site.files
+    towns = json.loads(gzip.decompress(site.files["/assets/map/labels.json.gz"].read()))
+    assert towns == sorted(towns, key=lambda t: -t[3])
+    assert any(abs(t[1] - 43.42) < 0.3 and abs(t[2] + 73.71) < 0.3 and t[3] < 10_000 for t in towns)
     # Photos are identified by their random id, never the archive's own numbers or file names.
     assert re.fullmatch(r"[0-9a-f-]{36}", porch["id"])
     assert "scan_" not in page and ".jpg" not in page

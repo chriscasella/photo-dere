@@ -15,6 +15,8 @@ const files = {
   "/assets/home.html": "<p>home</p>",
   [`/s/${"a".repeat(32)}/index.html`]: "<p>lake album</p>",
   [`/s/${"b".repeat(32)}/index.html`]: "<p>wedding album</p>",
+  [`/s/${"a".repeat(32)}/album.json`]: '{"album":{"slug":"lake"}}',
+  [`/s/${"b".repeat(32)}/album.json`]: '{"album":{"slug":"wedding"}}',
   "/assets/site.css": "body{}",
 };
 const env = () => makeEnv({ keys, acl: ACL, assets: assetsFrom(files), db: new FakeD1() });
@@ -59,6 +61,18 @@ test("each person sees only the albums shared with them", async () => {
   const home = await call(e, keys, "/", { email: "stranger@example.com" });
   assert.equal(await home.text(), "<p>home</p>");
   assert.deepEqual((await (await call(e, keys, "/api/albums", { email: "stranger@example.com" })).json()).albums, []);
+});
+
+test("an album's details, for searching every album, only go to people it's shared with", async () => {
+  const e = env();
+  const ok = await call(e, keys, "/albums/lake/album.json", { email: "ruth@example.com" });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { album: { slug: "lake" } });
+  assert.match(ok.headers.get("Content-Type"), /^application\/json/);
+  const no = await call(e, keys, "/albums/wedding/album.json", { email: "ruth@example.com" });
+  assert.equal(no.status, 404);
+  assert.ok(!(await no.text()).includes("wedding"));
+  assert.equal((await call(e, keys, "/albums/nope/album.json", { email: "ruth@example.com" })).status, 404);
 });
 
 test("answers are saved with the signed-in email, not one from the form", async () => {

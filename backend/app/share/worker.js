@@ -227,9 +227,13 @@ export default {
     }
     if (path.startsWith("/api/")) return json({ error: "Not found." }, 404);
 
-    const m = path.match(/^\/albums\/([a-z0-9-]{1,60})(\/?)(index\.html)?$/);
+    const m = path.match(/^\/albums\/([a-z0-9-]{1,60})(\/?)(index\.html|album\.json)?$/);
     if (m) {
       const album = acl(env)[m[1]];
+      if (m[3] === "album.json") {
+        // An album's photos and captions, for searching and mapping every album from the list of albums.
+        return mayView(album, email) ? asset(request, env, `/s/${album.secret}/album.json`) : json({ error: "Not found." }, 404);
+      }
       if (!mayView(album, email)) return notFound(env);
       if (!m[2]) return Response.redirect(new URL(`/albums/${m[1]}/`, url).toString() + url.search, 301);
       return asset(request, env, `/s/${album.secret}/index.html`);

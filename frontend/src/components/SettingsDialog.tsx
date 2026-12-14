@@ -10,10 +10,13 @@ import {
 } from "../api";
 import { pickFolder, pickModelFile } from "../native";
 import { getTheme, setTheme, type ThemeChoice } from "../theme";
+import ShareSettings from "./ShareSettings";
 
 interface Props {
   onClose: () => void;
   onChanged: () => void; // AI tools may have become available (or gone away)
+  onShareChanged?: () => void; // sharing online was connected, changed or turned off
+  focus?: "share"; // open scrolled to this section
 }
 
 const ENGINE_ONLY = "engine";
@@ -22,7 +25,7 @@ const PLACES = "places";
 const LOCAL = [FACES, PLACES]; // small packs that run on the processor, no engine
 
 /** Settings: currently everything about the optional AI photo tools. */
-export default function SettingsDialog({ onClose, onChanged }: Props) {
+export default function SettingsDialog({ onClose, onChanged, onShareChanged, focus }: Props) {
   const titleId = useId();
   const [s, setS] = useState<AiSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
           <h2 id={titleId}>Settings</h2>
           <AppearanceSection />
           {error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}
+          <ShareSettings onChanged={onShareChanged} />
           <div className="actions end"><button className="btn" onClick={onClose}>Close</button></div>
         </div>
       </div>
@@ -230,6 +234,8 @@ export default function SettingsDialog({ onClose, onChanged }: Props) {
             </div>
           </section>
         )}
+
+        <ShareSettings onChanged={onShareChanged} scrollTo={focus === "share"} />
 
         <details className="settings-section advanced">
           <summary>Advanced: use your own AI model</summary>

@@ -132,9 +132,83 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     expect(toast).to_contain_text("Deleted the album")
     expect(page.locator(".cover-card")).to_have_count(2)
 
+    # Sharing online: not set up yet, so the album offers to set it up.
+    page.get_by_role("listitem").filter(has_text="Summers at the lake").click()
+    page.get_by_role("button", name="Share online…").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("button", name="Set Up Sharing…")).to_be_visible()
+    shot("a09-share-not-set-up")
+    dialog.get_by_role("button", name="Set Up Sharing…").click()
+    settings = page.get_by_role("dialog", name="Settings")
+    section = settings.locator(".share-settings")
+    section.scroll_into_view_if_needed()
+    expect(section.get_by_text("Make a free Cloudflare account.")).to_be_visible()
+    section.get_by_label("Cloudflare token").fill("t" * 40)
+    section.get_by_label("Website name").fill("Casella Family Photos")
+    section.get_by_label("Your email address").fill("dad@example.com")
+    section.scroll_into_view_if_needed()
+    shot("a10-share-setup")
+    section.get_by_role("button", name="Connect to Cloudflare").click()
+    expect(section.get_by_text("The family website is ready.")).to_be_visible(timeout=30000)
+    section.scroll_into_view_if_needed()
+    shot("a11-share-connected")
+    settings.get_by_role("button", name="Done").click()
+
+    # Share the album with two people, with a consent step before anything uploads.
+    page.get_by_role("button", name="Share online…").click()
+    dialog = page.get_by_role("dialog", name="Share “Summers at the lake” online")
+    dialog.get_by_label("Name").fill("Aunt Amy")
+    dialog.get_by_label("Email address").fill("amy@example.com")
+    dialog.get_by_role("button", name="Add", exact=True).click()
+    dialog.get_by_label("Email address").fill("bob@example.com")
+    dialog.get_by_label("Email address").press("Enter")
+    expect(dialog.locator(".people-list li")).to_have_count(2)
+    shot("a12-share-people")
+    dialog.get_by_role("button", name="Put Online…").click()
+    confirm = page.get_by_role("alertdialog")
+    expect(confirm).to_contain_text("Upload to the family website?")
+    expect(confirm).to_contain_text("Aunt Amy (amy@example.com)")
+    shot("a13-share-consent")
+    confirm.get_by_role("button", name="Upload and Share").click()
+    expect(dialog.get_by_text("The album is online.")).to_be_visible(timeout=30000)
+    expect(dialog.locator(".share-state")).to_contain_text("Online and up to date")
+    expect(dialog.get_by_role("button", name="Copy Link")).to_be_visible()
+    shot("a14-share-online")
+    dialog.get_by_role("button", name="Close").click()
+    expect(page.get_by_role("button", name="Shared online")).to_be_visible()
+
+    page.get_by_role("button", name="All albums").click()
+    expect(page.locator(".album-badge")).to_have_count(1)
+    expect(page.locator(".cover-card").filter(has_text="Summers at the lake")).to_contain_text("Shared with 2")
+
+    # Family answer on the website; the app fetches it when asked.
+    call("POST", "/__fake/answer", {"who": "Grandma and Uncle Joe", "when": "summer 1958", "place": "Lake George",
+                                    "story": "Grandpa built that porch himself the year before."})
+    page.get_by_role("button", name="Answers from family").click()
+    answers = page.get_by_role("dialog", name="Answers from family")
+    expect(answers.get_by_text("No answers waiting.")).to_be_visible()
+    answers.get_by_role("button", name="Check for answers").click()
+    expect(answers.get_by_text("1 new answer.")).to_be_visible()
+    expect(answers.locator(".answer-card")).to_have_count(1)
+    shot("a15-answers")
+    answers.get_by_role("button", name="Add names").click()
+    answers.get_by_role("button", name="Add to story").click()
+    expect(answers.get_by_text("Added")).to_have_count(2)
+    shot("a16-answers-used")
+    answers.get_by_role("button", name="Done", exact=True).click()
+    expect(answers.locator(".answer-card")).to_have_count(0)
+    answers.get_by_role("button", name="Close").click()
+    first = call("GET", f"/api/photos/{ids[0]}")
+    assert "Uncle Joe" in first["people"], first["people"]
+    assert first["description"].endswith("— Aunt Amy"), first["description"]
+
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
     page.wait_for_timeout(200)
-    shot("a09-albums-dark")
+    shot("a17-albums-dark")
+    page.get_by_role("listitem").filter(has_text="Summers at the lake").click()
+    page.get_by_role("button", name="Shared online").click()
+    page.wait_for_timeout(200)
+    shot("a18-share-dark")
 
 
 def main() -> int:
@@ -155,7 +229,7 @@ def main() -> int:
         PHOTO_ARCHIVE_FAKE_RAM_GB="64",
     )
     server = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],
+        [sys.executable, str(Path(__file__).with_name("fake_share_server.py")), str(PORT)],
         cwd=BACKEND, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     errors: list[str] = []

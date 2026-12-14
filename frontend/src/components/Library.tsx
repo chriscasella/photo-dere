@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, ImageMinus, ImageUp, MapPin, Search, Tag, Trash2,
+  Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, Globe, ImageMinus, ImageUp, MapPin, MessageSquareText, Search, Tag, Trash2,
   Undo2, UserPlus, X,
 } from "lucide-react";
 import {
@@ -11,6 +11,7 @@ import {
   NO_FILTERS,
   thumbUrl,
   safetyApi,
+  shareApi,
   type Album,
   type AppStateInfo,
   type BackupStatus,
@@ -22,6 +23,7 @@ import {
   type Missing,
   type PhotoDetail,
   type PhotoSummary,
+  type ShareStatus,
   type SortOrder,
 } from "../api";
 import { pickFiles, pickFolder } from "../native";
@@ -32,12 +34,14 @@ import AlbumsView from "./AlbumsView";
 import BackupDialog from "./BackupDialog";
 import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
+import FamilyAnswers from "./FamilyAnswers";
 import MapView from "./MapView";
 import PeopleView from "./PeopleView";
 import PlacesView from "./PlacesView";
 import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget } from "./Notifications";
 import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
+import ShareAlbumDialog from "./ShareAlbumDialog";
 import SettingsDialog from "./SettingsDialog";
 import Sidebar, { type View } from "./Sidebar";
 import MenuButton from "./MenuButton";
@@ -90,6 +94,11 @@ export default function Library({ info }: Props) {
   const [album, setAlbum] = useState<Album | null>(null); // the album open in Albums
   const [addToAlbumOpen, setAddToAlbumOpen] = useState(false);
   const [albumEdit, setAlbumEdit] = useState<{ album: Album | null } | null>(null);
+  const [share, setShare] = useState<ShareStatus | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [answersOpen, setAnswersOpen] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState<"share" | undefined>(undefined);
+  const checkedAnswers = useRef(false);
   const [aiVersion, setAiVersion] = useState(0);
   const aiChanged = useCallback(() => setAiVersion((v) => v + 1), []);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
@@ -126,6 +135,15 @@ export default function Library({ info }: Props) {
     albumsApi.list().then((r) => {
       setAlbums(r.albums);
       setAlbum((open) => (open ? r.albums.find((a) => a.id === open.id) ?? null : null));
+    }, () => {});
+    shareApi.status().then((s) => {
+      setShare(s);
+      // Only if the person asked for it in Settings: fetch answers once when the app opens.
+      if (!checkedAnswers.current && s.connected && s.has_token && s.check_on_open) {
+        checkedAnswers.current = true;
+        shareApi.fetchAnswers().then((r) => { if (r.new) void shareApi.status().then(setShare); }, () => {});
+      }
+      checkedAnswers.current = true;
     }, () => {});
   }, []);
 
@@ -207,7 +225,7 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen ||
-          addToAlbumOpen || albumEdit) return;
+          addToAlbumOpen || albumEdit || shareOpen || answersOpen) return;
       if (selected.size > 0) clearSelection();
     };
     window.addEventListener("keydown", onKey);
@@ -224,6 +242,18 @@ export default function Library({ info }: Props) {
     }
     if (next === "photos") setFilters((f) => ({ ...f, missing: "", album: null, ...patch }));
     else if (next === "needs") setFilters((f) => ({ ...f, missing: f.missing || "date", album: null, ...patch }));
+  }
+
+  /** "Shared with 3 · up to date" for each album that is online. */
+  function sharingLabels(): Record<number, string> {
+    const out: Record<number, string> = {};
+    for (const [id, st] of Object.entries(share?.albums ?? {})) {
+      const who = `Shared with ${st.people}`;
+      out[Number(id)] = st.state === "changed" ? `${who} · changes not online yet`
+        : st.state === "online" ? who
+          : st.state === "removing" ? "Being taken down" : "Being put online";
+    }
+    return out;
   }
 
   /** Show one album's photos, with the usual grid, viewer and selection. */
@@ -579,6 +609,9 @@ export default function Library({ info }: Props) {
             <Ellipsis size={20} aria-hidden="true" />
           </MenuButton>
           <span className="spacer" />
+          <button className={`btn${share?.albums[album.id] ? " online" : ""}`} onClick={() => setShareOpen(true)}>
+            <Globe size={18} aria-hidden="true" /> {share?.albums[album.id] ? "Shared online" : "Share online…"}
+          </button>
           {undoButton}
           {notifications}
         </div>
@@ -597,6 +630,12 @@ export default function Library({ info }: Props) {
           </div>
         )}
         <span className="spacer" />
+        {view === "albums" && share?.connected && (
+          <button className="btn" onClick={() => setAnswersOpen(true)}>
+            <MessageSquareText size={18} aria-hidden="true" /> Answers from family
+            {share.new_answers > 0 && <span className="count badge">{share.new_answers}</span>}
+          </button>
+        )}
         {!trashView && undoButton}
         {notifications}
       </div>
@@ -688,7 +727,7 @@ export default function Library({ info }: Props) {
     switch (view) {
       case "albums":
         if (!albumView) {
-          return <AlbumsView albums={albums} onOpen={openAlbum} onNew={() => setAlbumEdit({ album: null })} />;
+          return <AlbumsView albums={albums} onOpen={openAlbum} onNew={() => setAlbumEdit({ album: null })} sharing={sharingLabels()} />;
         }
         return (
           <>
@@ -842,6 +881,7 @@ export default function Library({ info }: Props) {
         onView={(v) => goTo(v)}
         facets={facets}
         albumCount={albums?.length}
+        albumBadge={share?.new_answers}
         backup={backupStatus}
         onAddFiles={addFiles}
         onAddFolder={addFolder}
@@ -948,6 +988,25 @@ export default function Library({ info }: Props) {
         />
       )}
 
+      {shareOpen && album && (
+        <ShareAlbumDialog
+          album={album}
+          share={share}
+          onChanged={refreshMeta}
+          onOpenSettings={() => { setShareOpen(false); setSettingsFocus("share"); setSettingsOpen(true); }}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {answersOpen && (
+        <FamilyAnswers
+          canFetch={!!share?.has_token}
+          onChanged={() => { refreshMeta(); reloadPhotos(); }}
+          onOpenPhoto={(photoId) => { setAnswersOpen(false); void openPhoto({ photoId }); }}
+          onClose={() => setAnswersOpen(false)}
+        />
+      )}
+
       {safetyOpen && (
         <BackupDialog
           onClose={() => setSafetyOpen(false)}
@@ -988,7 +1047,14 @@ export default function Library({ info }: Props) {
         />
       )}
 
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onChanged={aiChanged} />}
+      {settingsOpen && (
+        <SettingsDialog
+          focus={settingsFocus}
+          onClose={() => { setSettingsOpen(false); setSettingsFocus(undefined); }}
+          onChanged={aiChanged}
+          onShareChanged={refreshMeta}
+        />
+      )}
     </div>
   );
 }

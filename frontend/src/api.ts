@@ -724,3 +724,74 @@ export const albumsApi = {
   setPeople: (id: number, people: AlbumPerson[]) => request<Album>("PUT", `/api/albums/${id}/people`, { people }),
   knownPeople: () => request<{ people: AlbumPerson[] }>("GET", "/api/albums-people"),
 };
+
+// --- Sharing albums online ------------------------------------------------------------
+
+export type ShareState = "online" | "changed" | "publishing" | "not_published" | "removing";
+
+export interface ShareAlbumState {
+  state: ShareState;
+  url: string | null;
+  published_at: string | null;
+  photo_count: number;
+  people: number;
+  include_originals: boolean;
+}
+
+export interface ShareStatus {
+  connected: boolean; // the website exists
+  has_token: boolean; // this computer can change it
+  url: string | null;
+  title: string | null;
+  owners: string[];
+  account: string | null;
+  check_on_open: boolean;
+  publishing: boolean;
+  albums: Record<string, ShareAlbumState>;
+  new_answers: number;
+  job: { id: number; type: string } | null;
+  token_url: string;
+}
+
+export interface FamilyAnswer {
+  id: number;
+  status: "new" | "used" | "dismissed";
+  from: string;
+  email: string;
+  album: { id: number; name: string } | null;
+  photo: { id: number; v: string; title: string; trashed: boolean } | null;
+  who: string;
+  when: string;
+  place: string;
+  story: string;
+  created_at: string;
+}
+
+export const shareApi = {
+  status: () => request<ShareStatus>("GET", "/api/share"),
+  setup: (title: string, owners: string[], token?: string) =>
+    request<{ job_id: number }>("POST", "/api/share/setup", { token: token || null, title, owners }),
+  update: (changes: { title?: string; owners?: string[]; check_on_open?: boolean }) =>
+    request<ShareStatus & { job_id: number | null }>("PATCH", "/api/share", changes),
+  disconnect: (deleteSite: boolean) =>
+    request<{ job_id: number | null }>("DELETE", `/api/share?delete_site=${deleteSite}&forget_token=true`),
+  publishAll: () => request<{ job_id: number }>("POST", "/api/share/publish"),
+  estimate: (albumId: number, includeOriginals: boolean) =>
+    request<{ photos: number; bytes: number }>("GET", `/api/albums/${albumId}/share-estimate?include_originals=${includeOriginals}`),
+  publish: (albumId: number, includeOriginals: boolean) =>
+    request<{ job_id: number }>("POST", `/api/albums/${albumId}/publish`, { include_originals: includeOriginals }),
+  unpublish: (albumId: number) => request<{ job_id: number | null }>("POST", `/api/albums/${albumId}/unpublish`),
+  fetchAnswers: () => request<{ new: number; waiting: number }>("POST", "/api/share/answers/fetch"),
+  answers: () => request<{ answers: FamilyAnswer[] }>("GET", "/api/share/answers"),
+  markAnswer: (id: number, status: FamilyAnswer["status"]) =>
+    request<{ ok: boolean }>("POST", `/api/share/answers/${id}`, { status }),
+};
+
+export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove"];
+
+/** "3.4 MB", "820 KB": sizes of uploads, which are smaller than downloads. */
+export function megabytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.max(1, Math.round(bytes / 1e6)).toLocaleString()} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3)).toLocaleString()} KB`;
+}

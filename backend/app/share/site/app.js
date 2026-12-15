@@ -1,6 +1,7 @@
 // The family website: the list of albums, an album's photos, and looking at
 // one photo with its story. Plain JavaScript, no libraries; it reads the
 // album's details from the page itself and talks only to this website.
+// People the album's owner made editors can also change it here.
 "use strict";
 
 const ICONS = {
@@ -23,6 +24,12 @@ const ICONS = {
   map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
   grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
   zoomin: '<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="11" x2="11" y1="8" y2="14"/><line x1="8" x2="14" y1="11" y2="11"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  remove: '<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/>',
+  select: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
   ask: '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/>',
 };
 
@@ -40,6 +47,7 @@ function h(tag, props, ...children) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "className") el.className = v;
     else if (k === "style") Object.assign(el.style, v);
+    else if (k === "value") el.value = v; // a property: a textarea ignores the attribute
     else if (k in el && typeof v !== "string") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
@@ -178,7 +186,8 @@ function justify(photos, items, width, target) {
   return rows;
 }
 
-function photoGrid(photos, by, onOpen) {
+/** sel: when picking photos, { has(id), toggle(id) }; otherwise null. */
+function photoGrid(photos, by, onOpen, sel) {
   const grid = h("div", { className: "grid-inner" });
   const groups = groupsOf(photos, by);
   const showGroups = groups.length > 1 || (groups[0] && groups[0].key !== "unknown");
@@ -195,9 +204,19 @@ function photoGrid(photos, by, onOpen) {
       ...justify(photos, g.items, width, target).map((r) => h("div", { className: "grid-row", style: { height: `${r.height}px` } },
         r.tiles.map(({ i, width: w }) => {
           const p = photos[i];
-          return h("div", { className: "tile", style: { width: `${w}px` } },
-            h("button", { className: "tile-open", "aria-label": p.title || p.date || `Photo ${i + 1}`, onclick: () => onOpen(photos, i) },
-              h("img", { src: p.thumb, alt: "", loading: "lazy", decoding: "async" })),
+          const picked = !!sel && sel.has(p.id);
+          return h("div", { className: `tile${picked ? " picked" : ""}${p.pending ? " pending" : ""}`, style: { width: `${w}px` } },
+            h("button", {
+              className: "tile-open", "aria-label": p.title || p.date || `Photo ${i + 1}`,
+              "aria-pressed": sel ? String(picked) : undefined,
+              onclick: (e) => {
+                if (!sel) return onOpen(photos, i);
+                const on = sel.toggle(p.id);
+                e.currentTarget.setAttribute("aria-pressed", String(on));
+                e.currentTarget.parentElement.classList.toggle("picked", on);
+              },
+            }, h("img", { src: p.thumb, alt: "", loading: "lazy", decoding: "async" })),
+            sel && h("span", { className: "tile-check", "aria-hidden": "true" }, icon("check", "sm")),
             (p.title || p.date) && h("div", { className: "tile-cap" }, p.title || p.date, p.title && p.date && h("small", {}, p.date)),
           );
         }))),
@@ -334,6 +353,7 @@ function browse(root, head, cfg) {
   let current = null; // the grid or the map on show
   let currentKind = "";
   let timer = 0;
+  let picking = null; // a Set of photo ids, while choosing photos to take out of the album
 
   const input = h("input", {
     type: "search", value: f.q, placeholder: "Search names, places, stories…", "aria-label": "Search photos", enterKeyHint: "search",
@@ -353,10 +373,46 @@ function browse(root, head, cfg) {
   const filterbar = h("div", { className: "filterbar" });
   const body = h("div", { className: "browse-body" });
 
+  const tools = h("div", { className: "edit-tools" });
   root.replaceChildren(head, h("main", { className: "main" },
     h("div", { className: "topbar" }, cfg.back, h("h1", {}, cfg.heading),
-      h("div", { className: "search", role: "search" }, icon("search"), input, clear), viewSwitch),
+      h("div", { className: "search", role: "search" }, icon("search"), input, clear), tools, viewSwitch),
     cfg.note, filterbar, body));
+
+  // Editors: choose photos to take out of the album (only on the album's own page).
+  const canPick = () => cfg.by === "year" && loaded && photos.some((p) => p.editable);
+  function renderTools() {
+    fill(tools,
+      canPick() && !picking && f.view === "grid" && h("button", {
+        className: "btn small", onclick: () => { picking = new Set(); update(); },
+      }, icon("select", "sm"), h("span", { className: "label" }, "Select")),
+      cfg.tools && loaded ? cfg.tools(photos) : null,
+    );
+  }
+  async function takeOut() {
+    const chosen = photos.filter((p) => picking.has(p.id));
+    if (!chosen.length) return;
+    const what = chosen.length === 1 ? "this photo" : `these ${chosen.length} photos`;
+    if (!window.confirm(`Take ${what} out of the album? ${chosen.length === 1 ? "It stays" : "They stay"} in the family archive.`)) return;
+    const done = [];
+    try {
+      for (const p of chosen) done.push({ p, id: await sendChange(p, "remove_from_album", "") });
+    } catch (e) {
+      toast(e.message);
+    }
+    if (!done.length) return;
+    const gone = new Set(done.map((d) => d.p.id));
+    const before = photos;
+    photos = photos.filter((p) => !gone.has(p.id));
+    picking = null;
+    update();
+    toast(`${done.length === 1 ? "1 photo" : `${done.length} photos`} taken out of the album.`, async () => {
+      for (const d of done) await withdrawChange(d.p.album, d.id);
+      const back = new Set(photos.map((p) => p.id));
+      photos = before.filter((p) => back.has(p.id) || gone.has(p.id));
+      update();
+    });
+  }
 
   function select(label, key, any, options) {
     if (!options.length && !f[key]) return null;
@@ -368,6 +424,17 @@ function browse(root, head, cfg) {
   }
 
   function renderFilterbar() {
+    filterbar.classList.toggle("picking", !!picking);
+    if (picking) {
+      fill(filterbar,
+        h("span", { className: "count-text pick-count", role: "status" },
+          picking.size ? `${photosText(picking.size)} selected` : "Choose photos to take out of the album"),
+        h("button", { className: "btn small danger", disabled: !picking.size, onclick: () => void takeOut() },
+          icon("remove", "sm"), "Take Out of Album"),
+        h("button", { className: "btn small ghost", onclick: () => { picking = null; update(); } }, "Cancel"),
+      );
+      return;
+    }
     const facets = facetsOf(photos);
     const active = filtering(f);
     const count = !loaded ? "Looking through the photos…"
@@ -430,7 +497,16 @@ function browse(root, head, cfg) {
       }));
       return;
     }
-    show("grid", () => photoGrid(shown, cfg.by, open));
+    const sel = picking && {
+      has: (id) => picking.has(id),
+      toggle: (id) => {
+        if (picking.has(id)) picking.delete(id);
+        else picking.add(id);
+        renderFilterbar();
+        return picking.has(id);
+      },
+    };
+    show("grid", () => photoGrid(shown, cfg.by, open, sel));
   }
 
   function update() {
@@ -438,8 +514,10 @@ function browse(root, head, cfg) {
     writeFilters(f);
     const words = fold(f.q).split(/\s+/).filter(Boolean);
     shown = photos.filter((p) => matches(p, f, words));
+    if (f.view !== "grid") picking = null;
     renderFilterbar();
     renderSwitch();
+    renderTools();
     renderBody();
   }
 
@@ -448,6 +526,15 @@ function browse(root, head, cfg) {
   const viewer = makeViewer({
     backLabel: cfg.backLabel,
     showAlbum: cfg.by === "album",
+    names: () => facetsOf(photos).people.map(([n]) => n),
+    edited: (p, removed) => {
+      if (removed) photos = photos.filter((q) => q !== p);
+      update();
+    },
+    restored: (p, at) => {
+      if (!photos.includes(p)) photos.splice(Math.min(at, photos.length), 0, p);
+      update();
+    },
     onChange: (p) => {
       const hash = p ? `#photo=${p.id}` : "";
       if (location.hash !== hash) history.replaceState(null, "", hash || location.pathname + location.search);
@@ -488,6 +575,13 @@ function browse(root, head, cfg) {
     update();
     fromHash();
   });
+  return {
+    /** Photos added (uploaded) here: show them now. */
+    add(list) {
+      photos = photos.concat(list);
+      update();
+    },
+  };
 }
 
 // --- The list of albums --------------------------------------------------------------
@@ -521,7 +615,7 @@ async function homePage(root) {
     )));
   // Every album's photos, to search and map them all at once. A photo in two albums shows once.
   const photos = Promise.all(me.albums.map((a) => getJson(`/albums/${a.slug}/album.json`).then(
-    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers })),
+    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers, editable: !!d.editable })),
     () => [],
   ))).then((lists) => {
     const seen = new Set();
@@ -548,7 +642,9 @@ function albumPage(root, data) {
   getJson("/api/albums").then((me) => { who.textContent = me.email || ""; who.title = me.email || ""; }, () => {});
   const head = siteHead(data.title, "");
   head.querySelector(".spacer").after(who);
-  const photos = data.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!data.answers }));
+  const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable }));
+  // The page holds the album as it was put online; editors' changes since come from the website.
+  const photos = getJson(`/albums/${album.slug}/album.json`).then((d) => mark(d, !!d.editable), () => mark(data, false));
   browse(root, head, {
     heading: album.name,
     back: h("a", { className: "btn ghost icon", href: "/", "aria-label": "All albums", title: "All albums" }, icon("back")),
@@ -557,9 +653,123 @@ function albumPage(root, data) {
   });
 }
 
+// --- Editing (for people the album's owner made editors) ------------------------------
+// Each change goes to the website at once, and into the family archive the
+// next time the archive is updated. Shown straight away the same way the
+// website shows it to everyone else.
+
+const CHANGE_TEXT = {
+  title: "Title saved", description: "Story saved", date_text: "Date saved", place: "Place saved",
+  people_add: "Person added", people_remove: "Person taken off",
+};
+
+const roundSpot = (n) => Math.round(n * 100) / 100; // about a kilometre, like the rest of the website
+
+function applyChange(p, field, value) {
+  if (field === "title") p.title = value;
+  else if (field === "description") p.story = value;
+  else if (field === "date_text") {
+    p.date = value;
+    p.dateAbout = "";
+    const year = value.match(/\b(1[0-9]{3}|20[0-9]{2})\b/);
+    p.year = year ? Number(year[1]) : null;
+  } else if (field === "place") {
+    const v = JSON.parse(value);
+    if (typeof v.name === "string") p.place = v.name;
+    if (typeof v.lat === "number") {
+      p.lat = roundSpot(v.lat);
+      p.lon = roundSpot(v.lon);
+    }
+  } else if (field === "people_add") {
+    p.people = [...(p.people || []), value];
+  } else if (field === "people_remove") {
+    p.people = (p.people || []).filter((n) => n.toLowerCase() !== value.toLowerCase());
+  }
+  p._text = undefined;
+}
+
+const snapshot = (p) => ({
+  title: p.title, story: p.story, date: p.date, dateAbout: p.dateAbout, year: p.year, place: p.place,
+  lat: p.lat, lon: p.lon, people: [...(p.people || [])], pending: p.pending, mine: p.mine,
+});
+
+async function sendChange(p, field, value, base) {
+  const r = await getJson(`/api/albums/${p.album}/edits`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ photo: p.id, field, value, base }),
+  });
+  return r.id;
+}
+
+async function withdrawChange(album, id) {
+  await getJson(`/api/albums/${album}/edits/${id}`, { method: "DELETE" });
+}
+
+let toastEl = null;
+let toastTimer = 0;
+
+/** A note at the bottom of the screen, with Undo when the change can be taken back. */
+function toast(message, undo) {
+  window.clearTimeout(toastTimer);
+  if (toastEl) toastEl.remove();
+  const el = h("div", { className: "toast", role: "status" }, h("span", {}, message),
+    undo && h("button", {
+      className: "btn small", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          await undo();
+          toast("Undone.");
+        } catch (err) {
+          toast(err.message);
+        }
+      },
+    }, icon("undo", "sm"), "Undo"));
+  toastEl = el;
+  document.body.append(el);
+  toastTimer = window.setTimeout(() => { el.remove(); if (toastEl === el) toastEl = null; }, undo ? 10000 : 4000);
+}
+
+/** Where was it taken? A map to tap on. */
+function pickPlace(p, onUse) {
+  let spot = null;
+  let picker = null;
+  const canvas = h("div", { className: "picker-map", role: "application", "aria-label": "Map: click or tap where the photo was taken" });
+  const use = h("button", { className: "btn primary", disabled: true }, "Use This Spot");
+  const done = () => {
+    if (picker) picker.destroy();
+    box.remove();
+    window.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(); } };
+  use.addEventListener("click", async () => {
+    use.disabled = true;
+    const ok = await onUse(spot.lat, spot.lon);
+    if (ok !== false) done();
+    else use.disabled = false;
+  });
+  const box = h("div", { className: "picker", role: "dialog", "aria-modal": "true", "aria-label": "Pick where the photo was taken" },
+    h("div", { className: "picker-card" },
+      h("div", { className: "picker-head" },
+        h("div", {}, h("h2", {}, "Where was it taken?"),
+          h("p", { className: "muted" }, "Click or tap the spot. Others see it on the map only roughly, to about a kilometre.")),
+        h("button", { className: "btn icon ghost small", "aria-label": "Close", onclick: done }, icon("x", "sm"))),
+      canvas,
+      h("div", { className: "actions" }, h("button", { className: "btn", onclick: done }, "Cancel"), use)));
+  document.body.append(box);
+  window.addEventListener("keydown", onKey, true);
+  loadMap().then((mod) => {
+    if (!box.isConnected) return;
+    picker = mod.createPlacePicker(canvas, {
+      dark: matchMedia("(prefers-color-scheme: dark)").matches,
+      start: p.lat !== null && p.lat !== undefined ? { lat: p.lat, lon: p.lon } : null,
+      onPick: (lat, lon) => { spot = { lat, lon }; use.disabled = false; },
+    });
+  }, () => fill(canvas, h("p", { className: "muted", style: { padding: "1rem" } }, "The map couldn't be opened.")));
+}
+
 // --- Looking at one photo ---------------------------------------------------------------
 
-function makeViewer({ backLabel, showAlbum, onChange, close }) {
+function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, restored }) {
   let photos = [];
   let index = null;
   let comparing = false;
@@ -568,7 +778,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close }) {
   let touchX = null;
 
   const onKey = (e) => {
-    if (index === null || e.target.closest?.("input, textarea")) return;
+    if (index === null || e.target.closest?.("input, textarea, select, .picker")) return;
     if (e.key === "ArrowLeft" && index > 0) show(index - 1);
     else if (e.key === "ArrowRight" && index < photos.length - 1) show(index + 1);
     else if (e.key === "Escape") close();
@@ -608,6 +818,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close }) {
   }
 
   function details(p) {
+    if (p.editable) return editDetails(p);
     const rows = [];
     rows.push(h("h2", {}, p.title || "Untitled photo"));
     if (p.date) rows.push(h("div", { className: "row-field" }, icon("date"), h("div", {}, h("p", {}, p.date), p.dateAbout && h("p", { className: "muted" }, p.dateAbout))));
@@ -624,6 +835,155 @@ function makeViewer({ backLabel, showAlbum, onChange, close }) {
     if (p.ai) rows.push(h("p", { className: "ai-note" }, icon("ai", "sm"), p.ai));
     if (p.answers) rows.push(askForm(p));
     return h("aside", { className: "details", "aria-label": "About this photo" }, rows);
+  }
+
+  // --- For editors: the details become a form, saved field by field. ---
+
+  function refreshDetails(focus) {
+    const old = el && el.querySelector(".details");
+    if (!old) return;
+    const next = details(photos[index]);
+    old.replaceWith(next);
+    if (focus) next.querySelector(focus)?.focus();
+  }
+
+  /** Send one change; show it at once, with a way to take it back. */
+  async function save(p, field, value, base, done, status) {
+    const before = snapshot(p);
+    status.className = "edit-status muted";
+    status.textContent = "Saving…";
+    let id;
+    try {
+      id = await sendChange(p, field, value, base);
+    } catch (e) {
+      status.className = "edit-status bad";
+      status.textContent = e.message;
+      return false;
+    }
+    applyChange(p, field, field === "place" ? JSON.stringify(value) : value);
+    p.pending = true;
+    p.mine = true;
+    status.className = "edit-status ok";
+    status.textContent = "Saved.";
+    edited(p, false);
+    if (done) done();
+    toast(`${CHANGE_TEXT[field] || "Saved"}.`, async () => {
+      await withdrawChange(p.album, id);
+      Object.assign(p, before);
+      p._text = undefined;
+      edited(p, false);
+      if (photos[index] === p) refreshDetails();
+    });
+    return true;
+  }
+
+  function editDetails(p) {
+    const status = h("p", { className: "edit-status", role: "status" });
+    const text = (field, label, value, multi, hint) => {
+      const props = {
+        name: field, value: value || "", maxLength: field === "date_text" ? 100 : 2000, "aria-label": label,
+        onkeydown: (e) => { if (!multi && e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } },
+        onchange: async (e) => {
+          const input = e.currentTarget;
+          const was = { title: p.title, description: p.story, date_text: p.date }[field] || "";
+          const next = input.value.trim();
+          if (next === was) return;
+          if (!(await save(p, field, next, was, null, status))) input.value = was;
+        },
+      };
+      return h("label", { className: "edit-field" }, h("span", {}, label),
+        multi ? h("textarea", { ...props, rows: 4 }) : h("input", { ...props, type: "text" }),
+        hint && h("small", {}, hint));
+    };
+
+    const nameInput = h("input", {
+      type: "text", className: "person-input", maxLength: 120, placeholder: "Add a person", "aria-label": "Add a person",
+      list: "edit-names", autocomplete: "off",
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); void addPerson(); } },
+    });
+    const addPerson = async () => {
+      const name = nameInput.value.replace(/\s+/g, " ").trim();
+      if (!name) return;
+      if ((p.people || []).some((n) => n.toLowerCase() === name.toLowerCase())) {
+        nameInput.value = "";
+        return;
+      }
+      await save(p, "people_add", name, "", () => refreshDetails(".person-input"), status);
+    };
+    const people = h("div", { className: "edit-field" }, h("span", {}, "Who's in it"),
+      h("ul", { className: "chips", "aria-label": "People" }, (p.people || []).map((n) => h("li", { className: "chip" }, n,
+        h("button", {
+          className: "chip-x", "aria-label": `Take ${n} off this photo`, title: "Take off this photo",
+          onclick: () => void save(p, "people_remove", n, "", () => refreshDetails(".person-input"), status),
+        }, icon("x", "sm"))))),
+      h("div", { className: "person-add" }, nameInput,
+        h("button", { className: "btn small", type: "button", onclick: () => void addPerson() }, icon("plus", "sm"), "Add")),
+      h("datalist", { id: "edit-names" }, names().filter((n) => !(p.people || []).includes(n)).map((n) => h("option", { value: n }))));
+
+    const placeBase = () => ({ name: p.place || "", lat: p.lat ?? null, lon: p.lon ?? null });
+    const placeName = h("input", {
+      type: "text", name: "place", value: p.place || "", maxLength: 200, "aria-label": "Where", placeholder: "Like “the lake house, Lake George”",
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } },
+      onchange: async () => {
+        const next = placeName.value.trim();
+        if (next === (p.place || "")) return;
+        if (!(await save(p, "place", { name: next }, placeBase(), null, status))) placeName.value = p.place || "";
+      },
+    });
+    const place = h("div", { className: "edit-field" }, h("span", {}, "Where"), placeName,
+      h("div", { className: "place-row" },
+        h("button", {
+          className: "btn small", type: "button",
+          onclick: () => pickPlace(p, (lat, lon) => save(p, "place", { name: placeName.value.trim(), lat, lon }, placeBase(),
+            () => refreshDetails(), status)),
+        }, icon("pin", "sm"), p.lat !== null && p.lat !== undefined ? "Move on the Map" : "Pick on the Map"),
+        p.lat !== null && p.lat !== undefined && h("small", { className: "muted" }, "On the map")),
+    );
+
+    const note = p.pending && h("p", { className: "pending-note" }, icon("undo", "sm"),
+      h("span", {}, p.changedBy && p.changedBy.length ? `Changed here by ${p.changedBy.join(", ")}` : "Changed here",
+        ". The change goes into the family archive the next time it's updated."));
+
+    const takeOut = h("button", {
+      className: "btn small ghost take-out", type: "button",
+      onclick: async () => {
+        if (!window.confirm("Take this photo out of the album? It stays in the family archive.")) return;
+        const at = photos.indexOf(p);
+        let id;
+        try {
+          id = await sendChange(p, "remove_from_album", "");
+        } catch (e) {
+          status.className = "edit-status bad";
+          status.textContent = e.message;
+          return;
+        }
+        photos.splice(at, 1);
+        edited(p, true);
+        if (!photos.length) close();
+        else show(Math.min(at, photos.length - 1));
+        toast("Photo taken out of the album.", async () => {
+          await withdrawChange(p.album, id);
+          if (!photos.includes(p)) photos.splice(Math.min(at, photos.length), 0, p);
+          restored(p, at);
+          if (index !== null) show(photos.indexOf(p));
+        });
+      },
+    }, icon("remove", "sm"), "Take Out of Album");
+
+    return h("aside", { className: "details editing", "aria-label": "About this photo" },
+      h("p", { className: "edit-intro" }, "You can change this album. Changes save as you go, and everyone sees them."),
+      text("title", "Title", p.title, false),
+      text("date_text", "When", p.date, false, "Like “summer 1958”, “about 1940” or “June 3, 1952”"),
+      place,
+      people,
+      text("description", "Story", p.story, true),
+      status,
+      note,
+      showAlbum && p.album && h("div", { className: "row-field" }, icon("album"),
+        h("p", {}, "In the album ", h("a", { href: `/albums/${p.album}/#photo=${p.id}` }, p.albumName))),
+      p.ai && h("p", { className: "ai-note" }, icon("ai", "sm"), p.ai),
+      !showAlbum && takeOut,
+    );
   }
 
   function render() {

@@ -271,6 +271,9 @@ def test_setup_protects_the_site_before_turning_it_on(client, fake):
     # The answers inbox exists.
     (db,) = fake.databases.values()
     assert db.execute("SELECT COUNT(*) FROM answers").fetchone()[0] == 0
+    # …and the tables for editors' changes and uploads.
+    assert db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0] == 0
 
     # Running setup again reuses everything.
     _connect(client, fake)
@@ -429,3 +432,19 @@ def test_forget_token_keeps_the_website(client, fake):
     r = client.post("/api/share/publish", headers=H)
     job = _wait(client, r.json()["job_id"])
     assert job["status"] == "failed" and "isn't connected" in job["error"]
+
+
+def test_older_websites_get_new_tables_when_published(client, fake):
+    from app.share import service
+
+    _connect(client, fake)
+    (db,) = fake.databases.values()
+    db.execute("DROP TABLE edits")
+    cfg = service.config(client.archive)
+    cfg["d1_schema"] = "older"
+    service.save_config(client.archive, cfg)
+    assert _wait(client, client.post("/api/share/publish", headers=H).json()["job_id"])["status"] == "done"
+    assert db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0
+    queries = sum(1 for m, p in fake.calls if p.endswith("/query"))
+    _wait(client, client.post("/api/share/publish", headers=H).json()["job_id"])
+    assert sum(1 for m, p in fake.calls if p.endswith("/query")) == queries, "only once"

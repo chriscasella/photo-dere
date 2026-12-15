@@ -105,6 +105,7 @@ class AlbumBuild:
     emails: list[str]
     cover: str | None  # thumbnail address, for the list of albums
     editors: list[str] = field(default_factory=list)  # may change it on the website
+    names: dict[str, str] = field(default_factory=dict)  # editors' names, shown beside their changes
 
 
 @dataclass
@@ -127,7 +128,7 @@ class Site:
         owners = sorted({e.lower() for e in owner_emails})
         return {
             a.slug: {"secret": a.secret, "name": a.name, "count": a.photo_count, "cover": a.cover,
-                     "emails": sorted(set(a.emails) | set(owners)), "editors": sorted(a.editors)}
+                     "emails": sorted(set(a.emails) | set(owners)), "editors": sorted(a.editors), "names": a.names}
             for a in self.albums
         }
 
@@ -299,13 +300,15 @@ def build(archive: Archive, title: str, answers: bool = True, with_albums: bool 
             site.add(_bytes_file(f"/s/{row['secret']}/album.json",
                                  json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()))
             spots.update((e["lat"], e["lon"]) for e in entries if e["lat"] is not None)
-            emails = [p["email"] for p in albums.people(conn, row["id"])]
-            editors = albums.editors(conn, row["id"])
+            people = albums.people(conn, row["id"])
+            emails = [p["email"] for p in people]
+            editors = [p["email"] for p in people if p["role"] == "editor"]
+            names = {p["email"]: p["name"] for p in people if p["role"] == "editor" and p["name"]}
             site.albums.append(AlbumBuild(
                 album_id=row["id"], slug=row["slug"], secret=row["secret"], name=row["name"],
-                photo_count=len(entries), emails=emails, cover=cover, editors=editors,
+                photo_count=len(entries), emails=emails, cover=cover, editors=editors, names=names,
                 content_hash=hashlib.sha256(
-                    json.dumps([data, sorted(emails), editors], sort_keys=True).encode()).hexdigest(),
+                    json.dumps([data, sorted(emails), editors, names], sort_keys=True).encode()).hexdigest(),
             ))
             if len(site.files) > MAX_FILES:
                 raise SiteError(

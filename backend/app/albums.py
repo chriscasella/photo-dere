@@ -214,12 +214,6 @@ def people(conn: sqlite3.Connection, album_id: int) -> list[dict[str, str]]:
     ]
 
 
-def editors(conn: sqlite3.Connection, album_id: int) -> list[str]:
-    return [r[0] for r in conn.execute(
-        "SELECT email FROM album_people WHERE album_id = ? AND role = 'editor' ORDER BY email", (album_id,)
-    )]
-
-
 def set_people(conn: sqlite3.Connection, album_id: int, entries: list[dict[str, str]]) -> list[dict[str, str]]:
     """Replace who may see the album online. Each entry is {email, name, role};
     role is "viewer" (the default) or "editor" (may also change it on the website)."""

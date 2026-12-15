@@ -14,6 +14,7 @@ publish, take down or fetch: the app never contacts Cloudflare on its own."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -35,12 +36,7 @@ log = logging.getLogger(__name__)
 SETTINGS_KEY = "share_site"
 WORKER_JS = Path(__file__).with_name("worker.js")
 ACL_MARKER = "const DEPLOYED_ACL = null;"
-ANSWERS_TABLE = (
-    "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, album TEXT NOT NULL, photo TEXT NOT NULL, "
-    "email TEXT NOT NULL, who TEXT NOT NULL DEFAULT '', when_text TEXT NOT NULL DEFAULT '', "
-    "place TEXT NOT NULL DEFAULT '', story TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
-)
-ANSWERS_INDEX = "CREATE INDEX IF NOT EXISTS answers_by_email ON answers (email, created_at)"
+D1_SCHEMA = Path(__file__).with_name("d1_schema.sql")
 
 # Tests swap in a fake Cloudflare here.
 transport_factory: Callable[[], Transport | None] = lambda: None
@@ -82,6 +78,25 @@ def names_for(archive: Archive) -> tuple[str, str]:
     """This archive's website and answers-database names in Cloudflare."""
     short = archive_settings.archive_id(archive)[:6]
     return f"family-photos-{short}", f"family-photos-answers-{short}"
+
+
+def d1_statements() -> list[str]:
+    text = re.sub(r"^--.*$", "", D1_SCHEMA.read_text(encoding="utf-8"), flags=re.M)
+    return [sql.strip() for sql in text.split(";") if sql.strip()]
+
+
+def ensure_d1_schema(cf: Cloudflare, cfg: dict[str, Any]) -> bool:
+    """Make the database's tables, when they're missing or this app has new
+    ones. True if anything was run."""
+    if not cfg.get("d1_id"):
+        return False
+    version = hashlib.sha256(D1_SCHEMA.read_bytes()).hexdigest()[:12]
+    if cfg.get("d1_schema") == version:
+        return False
+    for sql in d1_statements():
+        cf.query(cfg["account_id"], cfg["d1_id"], sql)
+    cfg["d1_schema"] = version
+    return True
 
 
 def clean_owners(raw: list[str]) -> list[str]:
@@ -187,8 +202,8 @@ def run_setup(ctx: JobContext) -> dict:
 
     ctx.progress(0.35, "Making the inbox for answers from family…", force=True)
     cfg["d1_id"] = cf.ensure_database(account["id"], db_name)
-    cf.query(account["id"], cfg["d1_id"], ANSWERS_TABLE)
-    cf.query(account["id"], cfg["d1_id"], ANSWERS_INDEX)
+    cfg.pop("d1_schema", None)  # a database made again needs its tables again
+    ensure_d1_schema(cf, cfg)
     save_config(archive, cfg)
 
     publish(ctx, cfg, cf, start=0.45)
@@ -265,6 +280,8 @@ def publish(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, start: float =
     if not cfg.get("app_id") or not cfg.get("aud"):
         step(0.0, "Protecting the website with sign-in…")
         protect_first(ctx, cfg, cf)
+    if ensure_d1_schema(cf, cfg):  # a website made by an older version of the app
+        save_config(archive, cfg)
 
     step(0.0, "Getting the photos ready…")
     site = S.build(archive, cfg.get("title", "Family Photos"))

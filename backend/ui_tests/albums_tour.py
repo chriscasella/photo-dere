@@ -148,10 +148,20 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     section.get_by_label("Your email address").fill("dad@example.com")
     section.scroll_into_view_if_needed()
     shot("a10-share-setup")
+    call("POST", "/__fake/r2", {"state": "not_enabled"})  # a new Cloudflare account, R2 not turned on
     section.get_by_role("button", name="Connect to Cloudflare").click()
     expect(section.get_by_text("The family website is ready.")).to_be_visible(timeout=30000)
     section.scroll_into_view_if_needed()
     shot("a11-share-connected")
+    uploads = section.locator(".uploads-card")
+    expect(uploads.get_by_text("R2 isn't turned on in this Cloudflare account yet.")).to_be_visible()
+    uploads.scroll_into_view_if_needed()
+    shot("a11b-share-r2-steps")
+    call("POST", "/__fake/r2", {"state": "ok"})  # they turned it on
+    uploads.get_by_role("button", name="Check Again").click()
+    expect(uploads.get_by_text("Anything left behind is deleted after 30 days.", exact=False)).to_be_visible(timeout=30000)
+    uploads.scroll_into_view_if_needed()
+    shot("a11c-share-r2-ready")
     settings.get_by_role("button", name="Done").click()
 
     # Share the album with two people, with a consent step before anything uploads.
@@ -159,6 +169,7 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     dialog = page.get_by_role("dialog", name="Share “Summers at the lake” online")
     dialog.get_by_label("Name").fill("Aunt Amy")
     dialog.get_by_label("Email address").fill("amy@example.com")
+    dialog.get_by_label("What they can do").select_option("editor")
     dialog.get_by_role("button", name="Add", exact=True).click()
     dialog.get_by_label("Email address").fill("bob@example.com")
     dialog.get_by_label("Email address").press("Enter")
@@ -200,6 +211,27 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     answers.get_by_role("button", name="Close").click()
     first = call("GET", f"/api/photos/{ids[0]}")
     assert "Uncle Joe" in first["people"], first["people"]
+    assert first["description"].endswith("— Aunt Amy"), first["description"]
+
+    # Aunt Amy can edit, so she changed things on the website: a title (goes
+    # straight in) and the story, which was also changed here since she looked.
+    call("POST", "/__fake/edit", {"field": "title", "value": "The porch at Lake George", "base": first["title"]})
+    call("POST", "/__fake/edit", {"field": "description", "value": "Grandpa's porch, summer 1958.", "base": ""})
+    page.get_by_role("button", name="Changes from the website").click()
+    changes = page.get_by_role("dialog", name="Changes from the website")
+    sync = changes.get_by_role("button", name="Sync Now")
+    expect(sync).to_be_enabled(timeout=30000)
+    sync.click()
+    expect(changes.locator(".answer-card")).to_have_count(1, timeout=30000)
+    expect(changes.locator(".answer-card")).to_contain_text("changed the story, but it was also changed here.")
+    expect(sync).to_be_enabled(timeout=30000)
+    shot("a16b-web-changes")
+    changes.get_by_role("button", name="Keep Archive's").click()
+    expect(changes.get_by_text("Nothing to decide.", exact=False)).to_be_visible()
+    shot("a16c-web-changes-done")
+    changes.get_by_role("button", name="Close").click()
+    first = call("GET", f"/api/photos/{ids[0]}")
+    assert first["title"] == "The porch at Lake George", first["title"]
     assert first["description"].endswith("— Aunt Amy"), first["description"]
 
     page.evaluate("document.documentElement.dataset.theme = 'dark'")

@@ -126,7 +126,7 @@ def test_a_change_made_in_both_places_waits_for_a_choice(client, fake, site):
     site.add(a, "date_text", "the year the barn burned", "1958")
     site.add(b, "title", "Boat", "")  # nobody else touched this one
     result = _sync(client)
-    assert result == {"applied": 3, "conflicts": 2, "added": 0, "published": True}
+    assert result == {"applied": 1, "conflicts": 2, "added": 0, "published": True}
     assert _photo(client, site.ids[0])["title"] == "Dad's dock", "the archive's value stays"
     assert _photo(client, site.ids[1])["title"] == "Boat"
     assert site.db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0

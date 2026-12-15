@@ -124,6 +124,7 @@ class Sync:
         # Details an editor gives their own new photo win over anything the
         # file brought with it (like a date from the camera).
         r = {**r, "email": email, "_upload": ref.startswith("u")}
+        conflicts = self.conflicts
         if photo_id is not None and album_id is not None:
             try:
                 self._apply(r, photo_id, album_id)
@@ -132,7 +133,7 @@ class Sync:
         self.conn.execute("INSERT INTO web_edits_applied (remote_id, history_batch) VALUES (?, ?)",
                           (remote_id, batch_id(email, self.sync_id)))
         self.done.append(r["id"])
-        self.applied += 1
+        self.applied += self.conflicts == conflicts  # went in, rather than waiting for a choice
 
     def _apply(self, r: dict[str, Any], photo_id: int, album_id: int) -> None:
         field, email = r["field"], r["email"]

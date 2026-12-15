@@ -202,7 +202,9 @@ def status(archive: Archive) -> dict[str, Any]:
         "owners": cfg.get("owners", []) if cfg else [],
         "account": cfg.get("account_name") if cfg else None,
         "address_created_at": cfg.get("address_created_at") if cfg else None,
-        "check_on_open": bool(cfg and cfg.get("check_on_open")),
+        # Check the website when the app opens (and every 10 minutes): on by
+        # default once someone can change albums there, until turned off.
+        "check_on_open": bool(cfg and cfg.get("check_on_open", has_editors)),
         "uploads": (cfg.get("r2_state") or "unknown") if cfg else "unknown",  # ok, not_enabled, no_permission
         "publishing": publishing,
         "albums": shared,

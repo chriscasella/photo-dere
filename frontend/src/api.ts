@@ -754,8 +754,27 @@ export interface ShareStatus {
   publishing: boolean;
   albums: Record<string, ShareAlbumState>;
   new_answers: number;
+  new_conflicts: number; // website changes waiting for a choice
+  has_editors: boolean; // someone can change albums on the website
+  synced_at: string | null;
+  uploads: "ok" | "not_enabled" | "no_permission" | "error" | "unknown"; // can editors add photos (R2)?
   job: { id: number; type: string } | null;
   token_url: string;
+}
+
+export interface WebConflict {
+  id: number;
+  status: "new" | "used_web" | "kept_archive";
+  reason: "changed" | "unreadable";
+  field: string; // title, description, date_text, place, or upload (a photo that couldn't be opened)
+  label: string;
+  web: string;
+  archive: string;
+  from: string;
+  email: string;
+  album: { id: number; name: string } | null;
+  photo: { id: number; v: string; title: string } | null;
+  created_at: string;
 }
 
 export interface FamilyAnswer {
@@ -790,9 +809,14 @@ export const shareApi = {
   answers: () => request<{ answers: FamilyAnswer[] }>("GET", "/api/share/answers"),
   markAnswer: (id: number, status: FamilyAnswer["status"]) =>
     request<{ ok: boolean }>("POST", `/api/share/answers/${id}`, { status }),
+  sync: () => request<{ job_id: number }>("POST", "/api/share/sync"),
+  conflicts: () => request<{ conflicts: WebConflict[] }>("GET", "/api/share/conflicts"),
+  resolveConflict: (id: number, use: "web" | "archive") =>
+    request<{ ok: boolean; job_id: number | null }>("POST", `/api/share/conflicts/${id}`, { use }),
+  checkUploads: () => request<{ uploads: ShareStatus["uploads"]; job_id: number | null }>("POST", "/api/share/uploads/check"),
 };
 
-export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove"];
+export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove", "share_sync"];
 
 /** A brand-new workers.dev address needs a while before browsers can open it. */
 export const NEW_ADDRESS_NOTE =

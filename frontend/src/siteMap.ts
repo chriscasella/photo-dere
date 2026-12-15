@@ -140,7 +140,7 @@ export interface PlacePicker {
 /** Click or tap to drop a pin where a photo was taken (for editors). */
 export function createPlacePicker(
   el: HTMLElement,
-  opts: { dark: boolean; start: { lat: number; lon: number } | null; onPick: (lat: number, lon: number) => void },
+  opts: { dark: boolean; start: { lat: number; lon: number } | null; onPick: (lat: number, lon: number, zoom: number) => void },
 ): PlacePicker {
   const map = createBaseMap(el, opts.dark ? "dark" : "light");
   const pin = L.divIcon({ html: '<span class="map-pin"></span>', className: "", iconSize: [28, 28], iconAnchor: [14, 28] });
@@ -159,7 +159,7 @@ export function createPlacePicker(
     const { lat } = e.latlng;
     const lon = e.latlng.wrap().lng;
     put(lat, lon);
-    opts.onPick(lat, lon);
+    opts.onPick(lat, lon, map.getZoom());
   });
   return { destroy: () => map.remove() };
 }

@@ -291,6 +291,7 @@ function cleanEdit(field, value) {
       }
       out.lat = Math.round(lat * 1e6) / 1e6;
       out.lon = Math.round(lon * 1e6) / 1e6;
+      out.precision = ["exact", "town", "region"].includes(value.precision) ? value.precision : "town";
     }
     if (out.name === undefined && !hasSpot) return { error: "Type a place or pick it on the map first." };
     return { value: JSON.stringify(out) };

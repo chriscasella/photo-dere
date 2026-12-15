@@ -743,7 +743,7 @@ function pickPlace(p, onUse) {
   const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(); } };
   use.addEventListener("click", async () => {
     use.disabled = true;
-    const ok = await onUse(spot.lat, spot.lon);
+    const ok = await onUse(spot);
     if (ok !== false) done();
     else use.disabled = false;
   });
@@ -762,7 +762,11 @@ function pickPlace(p, onUse) {
     picker = mod.createPlacePicker(canvas, {
       dark: matchMedia("(prefers-color-scheme: dark)").matches,
       start: p.lat !== null && p.lat !== undefined ? { lat: p.lat, lon: p.lon } : null,
-      onPick: (lat, lon) => { spot = { lat, lon }; use.disabled = false; },
+      // How exact a pin can be depends on how far the map was zoomed in.
+      onPick: (lat, lon, zoom) => {
+        spot = { lat, lon, precision: zoom >= 13 ? "exact" : zoom >= 8 ? "town" : "region" };
+        use.disabled = false;
+      },
     });
   }, () => fill(canvas, h("p", { className: "muted", style: { padding: "1rem" } }, "The map couldn't be opened.")));
 }
@@ -934,7 +938,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       h("div", { className: "place-row" },
         h("button", {
           className: "btn small", type: "button",
-          onclick: () => pickPlace(p, (lat, lon) => save(p, "place", { name: placeName.value.trim(), lat, lon }, placeBase(),
+          onclick: () => pickPlace(p, (spot) => save(p, "place", { name: placeName.value.trim(), ...spot }, placeBase(),
             () => refreshDetails(), status)),
         }, icon("pin", "sm"), p.lat !== null && p.lat !== undefined ? "Move on the Map" : "Pick on the Map"),
         p.lat !== null && p.lat !== undefined && h("small", { className: "muted" }, "On the map")),

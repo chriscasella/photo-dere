@@ -218,11 +218,11 @@ test("everyone sees editors' changes straight away, in the order they were made"
 
 test("a place picked on the map is shown only roughly", async () => {
   const e = env();
-  const r = await edit(e, "amy@example.com", { photo: PHOTO2, field: "place", value: { name: "The cabin", lat: 43.123456789, lon: -73.987654321 },
+  const r = await edit(e, "amy@example.com", { photo: PHOTO2, field: "place", value: { name: "The cabin", lat: 43.123456789, lon: -73.987654321, precision: "exact" },
     base: { name: "", lat: null, lon: null } });
   assert.equal(r.status, 200);
   const stored = JSON.parse(e.DB.table("edits")[0].value);
-  assert.deepEqual(stored, { name: "The cabin", lat: 43.123457, lon: -73.987654 });
+  assert.deepEqual(stored, { name: "The cabin", lat: 43.123457, lon: -73.987654, precision: "exact" });
   const p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === PHOTO2);
   assert.deepEqual([p.place, p.lat, p.lon], ["The cabin", 43.12, -73.99]);
   assert.ok(!JSON.stringify(await albumJson(e, "ruth@example.com")).includes("43.1234"), "the exact spot is never sent");

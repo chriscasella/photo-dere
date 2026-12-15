@@ -21,7 +21,7 @@ from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the co
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
 from . import albums, config, facematch, placematch, places, trash
-from .share import cloudflare as share_cf, secret_store, service as share  # noqa: F401  (registers share jobs)
+from .share import cloudflare as share_cf, secret_store, service as share, sync as share_sync  # noqa: F401  (registers share jobs)
 from .share.site import SiteError, estimate as share_estimate
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
@@ -685,7 +685,7 @@ def album_people_known():
 # Nothing here contacts Cloudflare unless the person connected sharing and
 # pressed a button (publish, take down, fetch answers, disconnect).
 
-SHARE_JOBS = ("share_setup", "share_publish", "share_remove")
+SHARE_JOBS = ("share_setup", "share_publish", "share_remove", "share_sync")
 
 
 def _share_job(archive: Archive) -> dict | None:
@@ -862,6 +862,56 @@ def share_fetch_answers():
 def share_answers(include_done: bool = False):
     with require_archive().db() as conn:
         return {"answers": share.list_answers(conn, include_done)}
+
+
+# --- Editors' changes from the family website ---------------------------------------------
+
+
+@app.post("/api/share/sync")
+def share_sync_now():
+    """Bring editors' changes on the website into the archive (a job)."""
+    archive = require_archive()
+    cfg = share.config(archive)
+    if not cfg or not cfg.get("app_id"):
+        raise HTTPException(409, "Sharing online isn't set up yet. Open Settings → Sharing online.")
+    if not secret_store.load():
+        raise HTTPException(409, "Paste the Cloudflare token again first, in Settings → Sharing online.")
+    with archive.db() as conn:
+        row = conn.execute(
+            "SELECT id FROM jobs WHERE type = 'share_sync' AND status IN ('queued', 'running') LIMIT 1"
+        ).fetchone()
+    if row:
+        return {"job_id": int(row["id"])}
+    job_id = jobs.enqueue(archive, "share_sync", {})
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+@app.get("/api/share/conflicts")
+def share_conflicts(include_done: bool = False):
+    with require_archive().db() as conn:
+        return {"conflicts": share_sync.list_conflicts(conn, include_done)}
+
+
+class ConflictChoice(BaseModel):
+    use: str  # "web" or "archive"
+
+
+@app.post("/api/share/conflicts/{conflict_id}")
+def share_resolve_conflict(conflict_id: int, req: ConflictChoice):
+    if req.use not in ("web", "archive"):
+        raise HTTPException(400, "Choose the website's version or the archive's.")
+    archive = require_archive()
+    try:
+        with archive.db() as conn:
+            changed = share_sync.resolve_conflict(conn, conflict_id, req.use == "web")
+    except (share_sync.ConflictError, places.PlaceError) as e:
+        raise HTTPException(400, str(e))
+    if changed:
+        xmp.write_sidecars(archive, changed)
+    cfg = share.config(archive)
+    job_id = _share_publish(archive) if changed and cfg and cfg.get("app_id") and secret_store.load() else None
+    return {"ok": True, "job_id": job_id}
 
 
 class AnswerStatus(BaseModel):

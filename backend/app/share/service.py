@@ -120,6 +120,11 @@ def status(archive: Archive) -> dict[str, Any]:
             "FROM album_publish ap"
         ).fetchall()
         new_answers = conn.execute("SELECT COUNT(*) FROM family_answers WHERE status = 'new'").fetchone()[0]
+        new_conflicts = conn.execute("SELECT COUNT(*) FROM web_conflicts WHERE status = 'new'").fetchone()[0]
+        has_editors = conn.execute(
+            "SELECT 1 FROM album_people pe JOIN album_publish ap ON ap.album_id = pe.album_id "
+            "WHERE pe.role = 'editor' AND ap.wanted = 1 LIMIT 1"
+        ).fetchone() is not None
         busy = conn.execute(
             "SELECT params_json FROM jobs WHERE type IN ('share_publish', 'share_setup', 'share_remove') "
             "AND status IN ('queued', 'running')"
@@ -161,6 +166,9 @@ def status(archive: Archive) -> dict[str, Any]:
         "publishing": publishing,
         "albums": shared,
         "new_answers": new_answers,
+        "new_conflicts": new_conflicts,
+        "has_editors": has_editors,  # someone can change albums on the website: sync now and then
+        "synced_at": cfg.get("synced_at") if cfg else None,
     }
 
 

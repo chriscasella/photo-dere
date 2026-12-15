@@ -235,6 +235,14 @@ def apply_edit(
 
 
 def _summarize(rows: list[sqlite3.Row], conn: sqlite3.Connection) -> str:
+    text = _summarize_fields(rows, conn)
+    author = conn.execute("SELECT name, email FROM history_authors WHERE batch_id = ?", (rows[0]["batch_id"],)).fetchone()
+    if author:  # made by an editor on the family website
+        text += f" (changed on the website by {author['name'] or author['email']})"
+    return text
+
+
+def _summarize_fields(rows: list[sqlite3.Row], conn: sqlite3.Connection) -> str:
     present = {r["field"] for r in rows}
     fields = [label for field, label in FIELD_LABELS.items() if field in present]
     photo_ids = {r["photo_id"] for r in rows}
@@ -256,7 +264,9 @@ def last_change(conn: sqlite3.Connection) -> dict[str, Any] | None:
     rows = conn.execute(
         "SELECT * FROM metadata_history WHERE batch_id = ? AND undone = 0", (latest[0],)
     ).fetchall()
-    return {"batch_id": latest[0], "summary": _summarize(rows, conn)}
+    author = conn.execute("SELECT name, email FROM history_authors WHERE batch_id = ?", (latest[0],)).fetchone()
+    return {"batch_id": latest[0], "summary": _summarize(rows, conn),
+            "by": (author["name"] or author["email"]) if author else None}
 
 
 def undo_last(conn: sqlite3.Connection) -> tuple[str, list[int]] | None:

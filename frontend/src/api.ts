@@ -694,9 +694,12 @@ export function placeWhy(why: PlaceWhy, place: string): string {
 
 // --- Albums ------------------------------------------------------------------------
 
+export type AlbumRole = "viewer" | "editor";
+
 export interface AlbumPerson {
   email: string;
   name: string;
+  role?: AlbumRole; // "viewer" when missing
 }
 
 export interface Album {
@@ -706,6 +709,7 @@ export interface Album {
   count: number;
   cover: Cover | null;
   people: number; // how many people it's shared with
+  editors: number; // how many of them may change it on the website
   created_at: string;
   updated_at: string;
   shared_with?: AlbumPerson[]; // only when fetched on its own

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, Globe, Mail, X } from "lucide-react";
-import { addressIsNew, albumsApi, megabytes, NEW_ADDRESS_NOTE, shareApi, type Album, type AlbumPerson, type ShareStatus } from "../api";
+import {
+  addressIsNew, albumsApi, megabytes, NEW_ADDRESS_NOTE, shareApi, type Album, type AlbumPerson, type AlbumRole, type ShareStatus,
+} from "../api";
 import { JobProgress, useShareJob } from "./ShareSettings";
 
 interface Props {
@@ -26,6 +28,7 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
   const [known, setKnown] = useState<AlbumPerson[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [role, setRole] = useState<AlbumRole>("viewer");
   const [error, setError] = useState<string | null>(null);
   const [includeOriginals, setIncludeOriginals] = useState(share?.albums[album.id]?.include_originals ?? true);
   const [confirm, setConfirm] = useState<{ photos: number; bytes: number } | null>(null);
@@ -97,11 +100,14 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
     const e = email.trim();
     if (!e) return;
     const n = name.trim() || known.find((k) => k.email === e.toLowerCase())?.name || "";
+    const r = role;
     setName("");
     setEmail("");
-    if (!(await savePeople((current) => [...current.filter((p) => p.email !== e.toLowerCase()), { email: e, name: n }]))) {
+    setRole("viewer");
+    if (!(await savePeople((current) => [...current.filter((p) => p.email !== e.toLowerCase()), { email: e, name: n, role: r }]))) {
       setName(n);
       setEmail(e);
+      setRole(r);
     }
   }
 
@@ -148,6 +154,7 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
   const host = share?.url?.replace("https://", "") ?? "";
   const busy = jobId !== null;
   const isOnline = !!online && online.state !== "not_published" && online.state !== "removing";
+  const editorCount = people.filter((p) => p.role === "editor").length;
 
   const invite = () => {
     const subject = `Photos: ${album.name}`;
@@ -200,6 +207,14 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
                     <strong>{p.name || p.email}</strong>
                     {p.name && <span className="muted">{p.email}</span>}
                   </span>
+                  <select className="role-select" aria-label={`What ${p.name || p.email} can do`} value={p.role ?? "viewer"}
+                          onChange={(e) => {
+                            const next = e.target.value as AlbumRole;
+                            void savePeople((current) => current.map((x) => (x.email === p.email ? { ...x, role: next } : x)));
+                          }}>
+                    <option value="viewer">Can view</option>
+                    <option value="editor">Can edit</option>
+                  </select>
                   <button className="btn ghost icon small" aria-label={`Remove ${p.name || p.email}`} title="Remove"
                           onClick={() => void savePeople((current) => current.filter((x) => x.email !== p.email))}>
                     <X size={16} aria-hidden="true" />
@@ -212,6 +227,11 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
                      onChange={(e) => setName(e.target.value)} />
               <input type="email" aria-label="Email address" placeholder="Email address" value={email} list={`${titleId}-known`}
                      onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void addPerson()} />
+              <select className="role-select" aria-label="What they can do" value={role}
+                      onChange={(e) => setRole(e.target.value as AlbumRole)}>
+                <option value="viewer">Can view</option>
+                <option value="editor">Can edit</option>
+              </select>
               <button className="btn" disabled={!email.trim()} onClick={() => void addPerson()}>Add</button>
               <datalist id={`${titleId}-known`}>
                 {known.filter((k) => !people.some((p) => p.email === k.email)).map((k) => (
@@ -219,6 +239,13 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
                 ))}
               </datalist>
             </div>
+
+            <p className="field-hint muted">
+              <strong>Can view:</strong> see the album and send you answers. <strong>Can edit:</strong> also change
+              titles, stories, dates, places and people, add photos, and take photos out of the album, right on the
+              website. Their changes show online straight away and come into your archive when it syncs, where you can
+              undo any of them.
+            </p>
 
             <label className="check">
               <input type="checkbox" checked={includeOriginals} onChange={(e) => setIncludeOriginals(e.target.checked)} />
@@ -281,8 +308,20 @@ export default function ShareAlbumDialog({ album, share, onChanged, onOpenSettin
               </p>
               <p>{people.length === 1 ? "This person" : `These ${people.length} people`} can see the album after signing in with a code sent to their email:</p>
               <ul>
-                {people.map((p) => <li key={p.email}>{p.name ? `${p.name} (${p.email})` : p.email}</li>)}
+                {people.map((p) => (
+                  <li key={p.email}>
+                    {p.name ? `${p.name} (${p.email})` : p.email}
+                    {p.role === "editor" && <strong> · can edit</strong>}
+                  </li>
+                ))}
               </ul>
+              {editorCount > 0 && (
+                <p>
+                  {editorCount === 1 ? "The person marked “can edit”" : `The ${editorCount} people marked “can edit”`} can
+                  also change titles, stories, dates, places and people, add photos, and take photos out of the album.
+                  Their changes show on the website straight away, and come into your archive when it syncs.
+                </p>
+              )}
               <p className="muted">
                 Photos go up at viewing size, without the hidden file details (like GPS) and without your originals.
                 Titles, dates, places, names and stories go with them. Photos with a place show on a map,

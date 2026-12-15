@@ -663,6 +663,7 @@ def change_album_photos(album_id: int, req: AlbumPhotos):
 class AlbumPerson(BaseModel):
     email: str
     name: str = ""
+    role: str = "viewer"  # or "editor": may also change the album on the website
 
 
 class AlbumPeople(BaseModel):

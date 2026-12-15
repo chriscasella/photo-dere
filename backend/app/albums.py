@@ -74,7 +74,8 @@ def _summaries(conn: sqlite3.Connection, where: str = "1", args: Iterable[Any] =
         f"          (SELECT p.id FROM album_photos ap JOIN photos p ON p.id = ap.photo_id AND {LIVE} "
         "            WHERE ap.album_id = a.id "
         "            ORDER BY p.sort_date_start IS NULL, p.sort_date_start, p.id LIMIT 1)) AS cover_id, "
-        " (SELECT COUNT(*) FROM album_people pe WHERE pe.album_id = a.id) AS people "
+        " (SELECT COUNT(*) FROM album_people pe WHERE pe.album_id = a.id) AS people, "
+        " (SELECT COUNT(*) FROM album_people pe WHERE pe.album_id = a.id AND pe.role = 'editor') AS editors "
         f"FROM albums a WHERE {where} ORDER BY a.name COLLATE NOCASE, a.id",
         list(args),
     ).fetchall()
@@ -95,6 +96,7 @@ def _summaries(conn: sqlite3.Connection, where: str = "1", args: Iterable[Any] =
             "count": r["n"],
             "cover": covers.get(r["cover_id"]),
             "people": r["people"],
+            "editors": r["editors"],
             "created_at": r["created_at"],
             "updated_at": r["updated_at"],
         }
@@ -199,27 +201,41 @@ def albums_of(conn: sqlite3.Connection, photo_id: int) -> list[dict[str, Any]]:
     ]
 
 
+ROLES = ("viewer", "editor")
+
+
 def people(conn: sqlite3.Connection, album_id: int) -> list[dict[str, str]]:
     return [
-        {"email": r["email"], "name": r["name"]}
+        {"email": r["email"], "name": r["name"], "role": r["role"]}
         for r in conn.execute(
-            "SELECT email, name FROM album_people WHERE album_id = ? ORDER BY name COLLATE NOCASE, email",
+            "SELECT email, name, role FROM album_people WHERE album_id = ? ORDER BY name COLLATE NOCASE, email",
             (album_id,),
         )
     ]
 
 
+def editors(conn: sqlite3.Connection, album_id: int) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT email FROM album_people WHERE album_id = ? AND role = 'editor' ORDER BY email", (album_id,)
+    )]
+
+
 def set_people(conn: sqlite3.Connection, album_id: int, entries: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Replace who may see the album online. Each entry is {email, name}."""
+    """Replace who may see the album online. Each entry is {email, name, role};
+    role is "viewer" (the default) or "editor" (may also change it on the website)."""
     _require(conn, album_id)
-    cleaned: dict[str, str] = {}
+    cleaned: dict[str, tuple[str, str]] = {}
     for e in entries:
         email = clean_email(e.get("email", ""))
-        cleaned[email] = " ".join((e.get("name") or "").split())[:MAX_NAME] or cleaned.get(email, "")
+        role = e.get("role") or "viewer"
+        if role not in ROLES:
+            raise AlbumError("Each person can either view the album or edit it.")
+        name = " ".join((e.get("name") or "").split())[:MAX_NAME] or cleaned.get(email, ("", ""))[0]
+        cleaned[email] = (name, role)
     conn.execute("DELETE FROM album_people WHERE album_id = ?", (album_id,))
     conn.executemany(
-        "INSERT INTO album_people (album_id, email, name) VALUES (?, ?, ?)",
-        [(album_id, email, name) for email, name in cleaned.items()],
+        "INSERT INTO album_people (album_id, email, name, role) VALUES (?, ?, ?, ?)",
+        [(album_id, email, name, role) for email, (name, role) in cleaned.items()],
     )
     _touch(conn, album_id)
     return people(conn, album_id)

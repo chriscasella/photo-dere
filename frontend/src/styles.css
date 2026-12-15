@@ -365,7 +365,8 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .people-list li { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.4rem 0.4rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
 .people-list li > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 0.6rem; align-items: baseline; }
 .people-list li > span .muted { font-size: 0.9rem; overflow-wrap: anywhere; }
-.person-add { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 0.5rem; }
+.person-add { display: grid; grid-template-columns: 1fr 1.4fr auto auto; gap: 0.5rem; }
+.role-select { width: auto; flex: none; }
 .share-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1.1rem; padding: 0.7rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
 .share-link a { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
 .share-dialog .actions .spacer { flex: 1; }

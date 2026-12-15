@@ -887,6 +887,16 @@ def share_sync_now():
     return {"job_id": job_id}
 
 
+@app.post("/api/share/uploads/check")
+def share_check_uploads():
+    """Check again whether editors can upload photos (R2 turned on, token allowed)."""
+    archive = require_archive()
+    state_now, ready = _share_call(share.check_uploads, archive)
+    cfg = share.config(archive)
+    job_id = _share_publish(archive) if ready and cfg and cfg.get("app_id") else None
+    return {"uploads": state_now, "job_id": job_id}
+
+
 @app.get("/api/share/conflicts")
 def share_conflicts(include_done: bool = False):
     with require_archive().db() as conn:

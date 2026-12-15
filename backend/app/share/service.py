@@ -5,8 +5,10 @@ Where things live:
 * the archive (originals, edits, archive.db) stays on this computer;
 * web-size copies of shared photos go to Cloudflare as the website's files;
 * who may see which album is written into the website's script;
-* relatives' answers wait in a small Cloudflare D1 database until the app
-  fetches them into archive.db and deletes them there;
+* relatives' answers, and editors' changes, wait in a small Cloudflare D1
+  database until the app fetches them into archive.db and deletes them there;
+* photos editors upload wait in R2 storage (when it's turned on) until the
+  app has downloaded them, and are then deleted there;
 * the Cloudflare token stays on this computer (see secret_store).
 
 Nothing here runs unless the person has connected sharing and asked to
@@ -78,6 +80,44 @@ def names_for(archive: Archive) -> tuple[str, str]:
     """This archive's website and answers-database names in Cloudflare."""
     short = archive_settings.archive_id(archive)[:6]
     return f"family-photos-{short}", f"family-photos-answers-{short}"
+
+
+def bucket_name(archive: Archive) -> str:
+    return f"family-photos-uploads-{archive_settings.archive_id(archive)[:6]}"
+
+
+def setup_r2(cf: Cloudflare, cfg: dict[str, Any], archive: Archive) -> str:
+    """Storage for photos editors upload, if the account allows it. Returns
+    the state ("ok", "not_enabled", "no_permission"); never fails setup."""
+    try:
+        state = cf.r2_state(cfg["account_id"])
+        if state == "ok":
+            cfg["r2_bucket"] = cf.ensure_bucket(cfg["account_id"], bucket_name(archive))
+            cf.set_lifecycle(cfg["account_id"], cfg["r2_bucket"])
+    except CloudflareError as e:
+        log.warning("Couldn't set up R2: %s", e)
+        state = "no_permission" if e.status in (401, 403) else "error"
+    cfg["r2_state"] = state
+    if state != "ok":
+        cfg.pop("r2_bucket", None)
+    return state
+
+
+def check_uploads(archive: Archive) -> tuple[str, bool]:
+    """Try again to set up storage for uploads (after the person turned R2
+    on, or gave the token the permission). Returns (state, newly ready)."""
+    cfg = config(archive)
+    if not cfg or not cfg.get("account_id"):
+        raise NotConnected("Sharing online isn't set up yet.")
+    was = cfg.get("r2_state")
+    state = setup_r2(client(), cfg, archive)
+    save_config(archive, cfg)
+    return state, state == "ok" and was != "ok"
+
+
+def uploads_bucket(cfg: dict[str, Any]) -> str | None:
+    """The R2 bucket the website may put uploads in, when it's ready."""
+    return cfg.get("r2_bucket") if cfg.get("r2_state") == "ok" else None
 
 
 def d1_statements() -> list[str]:
@@ -163,6 +203,7 @@ def status(archive: Archive) -> dict[str, Any]:
         "account": cfg.get("account_name") if cfg else None,
         "address_created_at": cfg.get("address_created_at") if cfg else None,
         "check_on_open": bool(cfg and cfg.get("check_on_open")),
+        "uploads": (cfg.get("r2_state") or "unknown") if cfg else "unknown",  # ok, not_enabled, no_permission
         "publishing": publishing,
         "albums": shared,
         "new_answers": new_answers,
@@ -212,6 +253,10 @@ def run_setup(ctx: JobContext) -> dict:
     cfg["d1_id"] = cf.ensure_database(account["id"], db_name)
     cfg.pop("d1_schema", None)  # a database made again needs its tables again
     ensure_d1_schema(cf, cfg)
+    save_config(archive, cfg)
+
+    ctx.progress(0.4, "Checking storage for photos the family uploads…", force=True)
+    setup_r2(cf, cfg, archive)
     save_config(archive, cfg)
 
     publish(ctx, cfg, cf, start=0.45)
@@ -310,7 +355,7 @@ def publish(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, start: float =
     step(0.82, "Putting the albums online…")
     code = worker_code(site.acl(owners))
     vars_ = {"SITE_TITLE": cfg.get("title", "Family Photos"), "TEAM_DOMAIN": cfg["team_domain"], "ACCESS_AUD": cfg["aud"]}
-    cf.deploy(account, script, code, jwt, vars=vars_, database=cfg.get("d1_id"))
+    cf.deploy(account, script, code, jwt, vars=vars_, database=cfg.get("d1_id"), bucket=uploads_bucket(cfg))
 
     step(0.9, "Updating who can sign in…")
     cfg["policy_id"] = cf.save_policy(account, cfg.get("policy_id"), f"{script} family", site.everyone(owners))
@@ -382,6 +427,11 @@ def run_remove(ctx: JobContext) -> dict:
         ctx.progress(0.8, "Removing the answers inbox…", force=True)
         if cfg.get("d1_id"):
             cf.delete_database(account, cfg["d1_id"])
+        if cfg.get("r2_bucket"):
+            try:  # only possible once it's empty; its 30-day rule empties it anyway
+                cf.delete_bucket(account, cfg["r2_bucket"])
+            except CloudflareError as e:
+                log.warning("Couldn't remove the uploads storage: %s", e)
     with ctx.archive.db() as conn:
         conn.execute("DELETE FROM album_publish")
     save_config(ctx.archive, None)

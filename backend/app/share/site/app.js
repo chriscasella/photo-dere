@@ -215,7 +215,8 @@ function photoGrid(photos, by, onOpen, sel) {
                 e.currentTarget.setAttribute("aria-pressed", String(on));
                 e.currentTarget.parentElement.classList.toggle("picked", on);
               },
-            }, h("img", { src: p.thumb, alt: "", loading: "lazy", decoding: "async" })),
+            }, p.thumb ? h("img", { src: p.thumb, alt: "", loading: "lazy", decoding: "async" })
+              : h("span", { className: "tile-wait" }, icon("images"), "Being added")),
             sel && h("span", { className: "tile-check", "aria-hidden": "true" }, icon("check", "sm")),
             (p.title || p.date) && h("div", { className: "tile-cap" }, p.title || p.date, p.title && p.date && h("small", {}, p.date)),
           );
@@ -643,9 +644,24 @@ function albumPage(root, data) {
   const head = siteHead(data.title, "");
   head.querySelector(".spacer").after(who);
   const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable }));
+  let canUpload = false;
   // The page holds the album as it was put online; editors' changes since come from the website.
-  const photos = getJson(`/albums/${album.slug}/album.json`).then((d) => mark(d, !!d.editable), () => mark(data, false));
-  browse(root, head, {
+  const photos = getJson(`/albums/${album.slug}/album.json`).then((d) => {
+    canUpload = !!d.canUpload;
+    return mark(d, !!d.editable);
+  }, () => mark(data, false));
+  const picker = h("input", {
+    type: "file", accept: "image/jpeg,image/png,image/tiff,image/webp,image/bmp,image/*", multiple: true, hidden: true,
+    onchange: () => {
+      const files = [...picker.files];
+      picker.value = "";
+      if (files.length) addPhotos(album, files, (p) => page.add([{ ...p, answers: !!data.answers }]));
+    },
+  });
+  root.after(picker);
+  const page = browse(root, head, {
+    tools: () => canUpload && h("button", { className: "btn small primary", onclick: () => picker.click() },
+      icon("plus", "sm"), h("span", { className: "label" }, "Add Photos")),
     heading: album.name,
     back: h("a", { className: "btn ghost icon", href: "/", "aria-label": "All albums", title: "All albums" }, icon("back")),
     note: album.description ? h("p", { className: "note" }, album.description) : null,
@@ -771,6 +787,123 @@ function pickPlace(p, onUse) {
   }, () => fill(canvas, h("p", { className: "muted", style: { padding: "1rem" } }, "The map couldn't be opened.")));
 }
 
+// --- Adding photos (editors) -----------------------------------------------------------
+// The original goes to the website as it is, for the family computer to
+// collect. The browser makes the copies people see: a canvas leaves out
+// hidden details like GPS. A browser that can't read a file (TIFF, often)
+// still sends it, and the photo shows once the family computer has added it.
+
+const FILE_TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", tif: "image/tiff", tiff: "image/tiff",
+  webp: "image/webp", bmp: "image/bmp" };
+
+function fileType(file) {
+  const t = (file.type || "").toLowerCase();
+  if (Object.values(FILE_TYPES).includes(t)) return t;
+  const ext = (file.name.match(/\.([a-z0-9]+)$/i) || [])[1];
+  return FILE_TYPES[(ext || "").toLowerCase()] || null;
+}
+
+/** Send a file, reporting progress (fetch can't). */
+function sendFile(method, url, body, headers, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, String(v));
+    if (onProgress) xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data || {});
+      else reject(new Error((data && data.error) || "The photo couldn't be sent. Please try again."));
+    };
+    xhr.onerror = () => reject(new Error("The photo couldn't be sent. Check the internet connection and try again."));
+    xhr.send(body);
+  });
+}
+
+async function webCopy(file, longest) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); // turned the right way up
+  const scale = Math.min(1, longest / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bmp.width * scale));
+  canvas.height = Math.max(1, Math.round(bmp.height * scale));
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  // JPEG: every browser can make one (Safari can't make WebP).
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+  if (!blob) throw new Error("no copy");
+  return { blob, w: canvas.width, h: canvas.height };
+}
+
+let uploadPanel = null;
+
+function addPhotos(album, files, onAdded) {
+  const list = h("ul", { className: "upload-list" });
+  const bar = h("progress", { max: 1, value: 0 });
+  const title = h("strong", {});
+  const close = h("button", { className: "btn small ghost", hidden: true, onclick: () => panel.remove() }, "Close");
+  const panel = h("section", { className: "upload-panel", role: "status", "aria-label": "Adding photos" },
+    h("div", { className: "upload-head" }, title, close), bar, list,
+    h("p", { className: "muted" }, "They show here straight away, and go into the family archive the next time it's updated."));
+  if (uploadPanel) uploadPanel.remove();
+  uploadPanel = panel;
+  document.body.append(panel);
+  const base = `/api/albums/${album.slug}/uploads`;
+  let added = 0;
+
+  (async () => {
+    for (const [i, file] of files.entries()) {
+      title.textContent = `Adding photo ${i + 1} of ${files.length}…`;
+      const item = h("li", {}, h("span", {}, file.name), h("small", { className: "muted" }, "Sending…"));
+      list.prepend(item);
+      const say = (text, cls = "muted") => fill(item, h("span", {}, file.name), h("small", { className: cls }, text));
+      const type = fileType(file);
+      if (!type) {
+        say(/\.hei[cf]$/i.test(file.name)
+          ? "The family archive can't read HEIC photos yet. On an iPhone, add it from the Photos app (it becomes a JPEG)."
+          : "The family archive can't read this kind of file.", "bad");
+        continue;
+      }
+      if (file.size > 100 * 1024 * 1024) {
+        say("Too big to add here (the most is 100 MB).", "bad");
+        continue;
+      }
+      try {
+        const sent = await sendFile("POST", base, file, { "Content-Type": type, "X-File-Name": encodeURIComponent(file.name) },
+          (f) => { bar.value = (i + f * 0.8) / files.length; });
+        const photo = {
+          id: sent.id, title: "", date: "", dateAbout: "", year: null, place: "", people: [], story: "", lat: null, lon: null,
+          ai: null, original: null, src: null, thumb: null, w: null, h: null, uploaded: true, uploadedBy: sent.by, mine: true,
+          pending: true, album: album.slug, albumName: album.name, editable: true,
+        };
+        try {
+          const big = await webCopy(file, 2048);
+          await sendFile("PUT", `${base}/${sent.id}/p.jpg`, big.blob, { "Content-Type": "image/jpeg", "X-Width": big.w, "X-Height": big.h });
+          Object.assign(photo, { src: `/albums/${album.slug}/u/${sent.id}/p.jpg`, w: big.w, h: big.h });
+          photo.thumb = photo.src;
+          const small = await webCopy(file, 400);
+          await sendFile("PUT", `${base}/${sent.id}/t.jpg`, small.blob, { "Content-Type": "image/jpeg" });
+          photo.thumb = `/albums/${album.slug}/u/${sent.id}/t.jpg`;
+          say("Added", "ok");
+        } catch {
+          say("Added. It will show once the family computer has it.", "ok");
+        }
+        added++;
+        onAdded(photo);
+      } catch (e) {
+        say(e.message, "bad");
+      }
+      bar.value = (i + 1) / files.length;
+    }
+    bar.value = 1;
+    title.textContent = added === files.length ? `${plural(added, "photo", "photos")} added`
+      : `${added.toLocaleString()} of ${plural(files.length, "photo", "photos")} added`;
+    close.hidden = false;
+  })();
+}
+
 // --- Looking at one photo ---------------------------------------------------------------
 
 function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, restored }) {
@@ -805,7 +938,10 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       className: "nav-round", "aria-label": dir < 0 ? "Previous photo" : "Next photo",
       disabled: dir < 0 ? index === 0 : index === photos.length - 1, onclick: () => show(index + dir),
     }, icon(dir < 0 ? "prev" : "next"));
-    const area = comparing && p.original ? compare(p) : h("img", { src: p.src, alt: p.title || "Photo" });
+    const area = comparing && p.original ? compare(p)
+      : p.src ? h("img", { src: p.src, alt: p.title || "Photo" })
+      : h("div", { className: "viewer-wait" }, icon("images"),
+        h("p", {}, "This photo will show here once the family computer has added it to the archive."));
     const st = h("div", {
       className: "viewer-stage",
       onclick: (e) => e.target === e.currentTarget && close(),
@@ -837,7 +973,11 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
         h("p", {}, "In the album ", h("a", { href: `/albums/${p.album}/#photo=${p.id}` }, p.albumName))));
     }
     if (p.ai) rows.push(h("p", { className: "ai-note" }, icon("ai", "sm"), p.ai));
-    if (p.answers) rows.push(askForm(p));
+    if (p.uploaded) {
+      rows.push(h("p", { className: "pending-note" }, icon("plus", "sm"),
+        `Just added by ${p.uploadedBy}. It goes into the family archive soon.`));
+    }
+    if (p.answers && !p.uploaded) rows.push(askForm(p));
     return h("aside", { className: "details", "aria-label": "About this photo" }, rows);
   }
 
@@ -944,9 +1084,11 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
         p.lat !== null && p.lat !== undefined && h("small", { className: "muted" }, "On the map")),
     );
 
-    const note = p.pending && h("p", { className: "pending-note" }, icon("undo", "sm"),
-      h("span", {}, p.changedBy && p.changedBy.length ? `Changed here by ${p.changedBy.join(", ")}` : "Changed here",
-        ". The change goes into the family archive the next time it's updated."));
+    const note = p.uploaded ? h("p", { className: "pending-note" }, icon("plus", "sm"),
+      h("span", {}, `Added here by ${p.mine ? "you" : p.uploadedBy}. It goes into the family archive the next time it's updated.`))
+      : p.pending && h("p", { className: "pending-note" }, icon("undo", "sm"),
+        h("span", {}, p.changedBy && p.changedBy.length ? `Changed here by ${p.changedBy.join(", ")}` : "Changed here",
+          ". The change goes into the family archive the next time it's updated."));
 
     const takeOut = h("button", {
       className: "btn small ghost take-out", type: "button",
@@ -1000,7 +1142,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
         className: `btn${comparing ? " active" : ""}`, "aria-pressed": String(comparing),
         title: "Compare with the original scan", onclick: () => { comparing = !comparing; render(); },
       }, icon("compare"), comparing ? "Done comparing" : "Before & after"),
-      h("a", { className: "btn icon", href: p.src, download: downloadName(p), "aria-label": "Download", title: "Download" }, icon("download")),
+      p.src && h("a", { className: "btn icon", href: p.src, download: downloadName(p), "aria-label": "Download", title: "Download" }, icon("download")),
       h("button", {
         className: `btn icon ghost${showDetails ? " active" : ""}`, "aria-label": showDetails ? "Hide details" : "Show details",
         "aria-pressed": String(showDetails), title: "Details", onclick: () => { showDetails = !showDetails; render(); },
@@ -1010,7 +1152,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       photos.slice(Math.max(0, index - 6), index + 7).map((q) => {
         const i = photos.indexOf(q);
         return h("button", { "aria-current": String(i === index), "aria-label": q.title || `Photo ${i + 1}`, onclick: () => show(i) },
-          h("img", { src: q.thumb, alt: "", loading: "lazy" }));
+          q.thumb ? h("img", { src: q.thumb, alt: "", loading: "lazy" }) : icon("images"));
       }));
     const next = h("div", { className: "viewer", role: "dialog", "aria-modal": "true", "aria-label": p.title || "Photo" },
       h("div", { className: "viewer-main" }, top, stage(p), strip),

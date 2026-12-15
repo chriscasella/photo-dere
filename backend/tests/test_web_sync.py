@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from tests.test_share_publish import H, _album, _connect, _ids, _wait, client, fake  # noqa: F401  (fixtures)
 
@@ -123,7 +126,7 @@ def test_a_change_made_in_both_places_waits_for_a_choice(client, fake, site):
     site.add(a, "date_text", "the year the barn burned", "1958")
     site.add(b, "title", "Boat", "")  # nobody else touched this one
     result = _sync(client)
-    assert result == {"applied": 3, "conflicts": 2, "published": True}
+    assert result == {"applied": 3, "conflicts": 2, "added": 0, "published": True}
     assert _photo(client, site.ids[0])["title"] == "Dad's dock", "the archive's value stays"
     assert _photo(client, site.ids[1])["title"] == "Boat"
     assert site.db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0
@@ -177,7 +180,7 @@ def test_a_sync_cut_short_never_applies_a_change_twice(client, fake, site):
 
 def test_nothing_waiting_publishes_nothing(client, fake, site):
     deploys = fake.events.count("deploy")
-    assert _sync(client) == {"applied": 0, "conflicts": 0, "published": False}
+    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "published": False}
     assert fake.events.count("deploy") == deploys
 
 
@@ -204,3 +207,105 @@ def test_changes_for_albums_or_photos_that_are_gone_are_dropped(client, fake, si
 def test_sync_needs_sharing(client, fake):
     assert client.post("/api/share/sync", headers=H).status_code == 409
     assert fake.calls == []
+
+
+# --- Photos editors upload ------------------------------------------------------------------------
+
+def _jpeg(seed: int) -> bytes:
+    out = io.BytesIO()
+    Image.fromarray(np.random.default_rng(seed).integers(0, 256, (240, 320, 3), dtype=np.uint8)).save(out, "JPEG")
+    return out.getvalue()
+
+
+def _upload(fake, site, uid, data, filename="IMG_0042.jpg", email="amy@example.com"):
+    (bucket,) = fake.buckets
+    for key, value in (("original", data), ("p.jpg", b"p"), ("t.jpg", b"t")):
+        fake.buckets[bucket]["objects"][f"u/{uid}/{key}"] = value
+    site.db.execute("INSERT INTO uploads (id, album, email, filename, type, size, has_preview, created_at) "
+                    "VALUES (?, ?, ?, ?, 'image/jpeg', ?, 3, '2026-12-14T09:00:00Z')", (uid, site.slug, email, filename, len(data)))
+    site.db.commit()
+
+
+def test_setup_makes_storage_for_uploads(client, fake, site):
+    (name,) = fake.buckets
+    assert name.startswith("family-photos-uploads-")
+    rule = fake.buckets[name]["lifecycle"]["rules"][0]
+    assert rule["deleteObjectsTransition"]["condition"] == {"type": "Age", "maxAge": 30 * 86400}
+    bindings = fake.site()["meta"]["bindings"]
+    assert {"type": "r2_bucket", "name": "BUCKET", "bucket_name": name} in bindings
+    assert client.get("/api/share").json()["uploads"] == "ok"
+
+
+def test_uploads_are_imported_into_their_album_then_removed_from_the_website(client, fake, site):
+    u1, u2, u3 = "u" + "1" * 24, "u" + "2" * 24, "u" + "3" * 24
+    _upload(fake, site, u1, _jpeg(1), "Grandpa's boat.jpg")
+    _upload(fake, site, u2, _jpeg(2))
+    _upload(fake, site, u3, b"not really a photo", "broken.jpg")
+    site.add(u1, "title", "Grandpa's boat", "")
+    site.add(u1, "people_add", "Grandpa")
+    site.add(u2, "remove_from_album")  # taken back out before the app collected it
+    events = len(fake.events)
+
+    result = _sync(client)
+    assert result["added"] == 1 and result["conflicts"] == 1
+    album = client.get(f"/api/photos?album={site.album}").json()["photos"]
+    assert len(album) == 4
+    with client.archive.db() as conn:
+        (pid,) = [r[0] for r in conn.execute("SELECT photo_id FROM web_uploads WHERE remote_id = ?", (u1,))]
+        row = conn.execute("SELECT source_folder, original_filename FROM photos WHERE id = ?", (pid,)).fetchone()
+        assert conn.execute("SELECT photo_id FROM web_uploads WHERE remote_id = ?", (u2,)).fetchone()[0] is None
+    assert row["source_folder"] == "Family website (added by Aunt Amy)"
+    assert row["original_filename"] == "Grandpa's boat.jpg"
+    p = _photo(client, pid)
+    assert p["title"] == "Grandpa's boat" and p["people"] == ["Grandpa"]
+
+    # The photo that couldn't be opened is in the inbox, so nobody wonders where it went.
+    (problem,) = client.get("/api/share/conflicts").json()["conflicts"]
+    assert (problem["field"], problem["reason"], problem["web"], problem["from"]) == ("upload", "unreadable", "broken.jpg", "Aunt Amy")
+
+    # Nothing is left waiting on the website, and storage was emptied only after it was republished.
+    (bucket,) = fake.buckets
+    assert fake.buckets[bucket]["objects"] == {}
+    assert site.db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0] == 0
+    assert site.db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0
+    new = fake.events[events:]
+    first_delete = next(i for i, e in enumerate(new) if e.startswith("r2-delete"))
+    assert new.index("deploy") < first_delete
+    assert fake.acl()[site.slug]["count"] == 4
+
+    # A second sync finds nothing.
+    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+
+
+def test_an_upload_collected_by_a_sync_cut_short_is_not_imported_twice(client, fake, site):
+    uid = "u" + "4" * 24
+    _upload(fake, site, uid, _jpeg(4))
+    fake.fail[("PUT", r"/workers/scripts/[^/]+$")] = (500, 1)
+    assert _wait(client, client.post("/api/share/sync", headers=H).json()["job_id"])["status"] == "failed"
+    (bucket,) = fake.buckets
+    assert fake.buckets[bucket]["objects"], "kept until the website has the photo"
+    fake.fail.clear()
+    _sync(client)
+    with client.archive.db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM web_uploads").fetchone()[0] == 1
+    assert len(client.get(f"/api/photos?album={site.album}").json()["photos"]) == 4
+    assert fake.buckets[bucket]["objects"] == {}
+
+
+def test_uploads_wait_until_r2_is_turned_on(client, fake):
+    fake.r2 = "not_enabled"
+    _connect(client, fake)
+    s = client.get("/api/share").json()
+    assert s["uploads"] == "not_enabled"
+    assert not fake.buckets
+    assert not any(b["type"] == "r2_bucket" for b in fake.site()["meta"]["bindings"])
+
+    fake.r2 = "no_permission"
+    assert client.post("/api/share/uploads/check", headers=H).json() == {"uploads": "no_permission", "job_id": None}
+
+    fake.r2 = "ok"
+    r = client.post("/api/share/uploads/check", headers=H).json()
+    assert r["uploads"] == "ok" and r["job_id"]
+    assert _wait(client, r["job_id"])["status"] == "done"
+    assert any(b["type"] == "r2_bucket" for b in fake.site()["meta"]["bindings"])
+    assert client.post("/api/share/uploads/check", headers=H).json()["job_id"] is None, "already on: nothing to republish"

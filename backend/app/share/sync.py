@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 import sqlite3
+import tempfile
+from pathlib import Path
 from typing import Any
 
-from .. import albums, metadata, xmp
+from .. import albums, imaging, importer, metadata, xmp
 from ..archive import Archive
 from ..fuzzydate import DateParseError, parse as parse_date
 from ..jobs import JobContext, handler
@@ -36,7 +39,10 @@ from .site import SPOT_DECIMALS
 log = logging.getLogger(__name__)
 
 BATCH = 2000  # changes read at a time
+UPLOAD_BATCH = 100  # uploads collected at a time
 TEXT = {"title": "title", "description": "description"}
+EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/tiff": ".tif", "image/webp": ".webp", "image/bmp": ".bmp"}
+UPLOAD_KEYS = ("original", "p.jpg", "t.jpg")
 
 
 def batch_id(email: str, sync_id: str) -> str:
@@ -109,12 +115,15 @@ class Sync:
         if self.conn.execute("SELECT 1 FROM web_edits_applied WHERE remote_id = ?", (remote_id,)).fetchone():
             self.done.append(r["id"])  # applied by a sync that didn't get to clear it
             return
-        photo_id, known = self.photo_for(_cut(r.get("photo"), 64))
+        ref = _cut(r.get("photo"), 64).lower()
+        photo_id, known = self.photo_for(ref)
         if not known:
             return  # a change to an upload that isn't in the archive yet: it waits for the upload
         album_id = self.slugs.get(r.get("album"))
         email = _cut(r.get("email"), 254).lower()
-        r = {**r, "email": email}
+        # Details an editor gives their own new photo win over anything the
+        # file brought with it (like a date from the camera).
+        r = {**r, "email": email, "_upload": ref.startswith("u")}
         if photo_id is not None and album_id is not None:
             try:
                 self._apply(r, photo_id, album_id)
@@ -134,7 +143,7 @@ class Sync:
             current = row[TEXT[field]] or ""
             if value == current:
                 return
-            if base != current:
+            if base != current and not r.get("_upload"):
                 return self.conflict(r, photo_id, album_id, value, base, current)
             self.edit(photo_id, email, {field: value})
 
@@ -146,7 +155,7 @@ class Sync:
                 return self.conflict(r, photo_id, album_id, value, base, current, reason="unreadable")
             if display == current:
                 return
-            if base != current:
+            if base != current and not r.get("_upload"):
                 return self.conflict(r, photo_id, album_id, value, base, current)
             self.edit(photo_id, email, {"date_text": value})
 
@@ -168,7 +177,7 @@ class Sync:
                     stale |= _spot(seen.get("lat"), seen.get("lon")) != _spot(row["place_lat"], row["place_lon"])
             if not changes:
                 return
-            if stale:
+            if stale and not r.get("_upload"):
                 desktop = json.dumps({"name": row["location"] or "", "lat": row["place_lat"], "lon": row["place_lon"]})
                 return self.conflict(r, photo_id, album_id, value, base, desktop)
             self.edit(photo_id, email, changes)
@@ -191,6 +200,102 @@ def pull(cf: Cloudflare, cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return cf.query(cfg["account_id"], cfg["d1_id"], f"SELECT * FROM edits ORDER BY id LIMIT {BATCH}")
 
 
+def _file_name(name: Any, mime: Any) -> str:
+    """A safe file name for an upload, ending the way the archive expects for its type."""
+    ext = EXTENSIONS.get(str(mime or ""), ".jpg")
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name or "")).strip(" .")
+    stem = stem[: -len(Path(stem).suffix)] if Path(stem).suffix else stem
+    return (stem[:120] or "photo") + ext
+
+
+def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits: list[dict[str, Any]]
+                    ) -> tuple[list[str], int, int]:
+    """Download photos editors uploaded and import them into their albums.
+    Returns (upload ids to clear from the website, photos added, problems)."""
+    bucket = service.uploads_bucket(cfg) or cfg.get("r2_bucket")
+    if not bucket:
+        return [], 0, 0
+    archive: Archive = ctx.archive
+    account, db = cfg["account_id"], cfg["d1_id"]
+    rows = cf.query(account, db, f"SELECT * FROM uploads ORDER BY created_at, id LIMIT {UPLOAD_BATCH}")
+    taken_out = {str(e.get("photo")) for e in edits if e.get("field") == "remove_from_album"}
+    with archive.db() as conn:
+        slugs = {r["slug"]: r["album_id"] for r in conn.execute("SELECT slug, album_id FROM album_publish")}
+    done: list[str] = []
+    added = problems = 0
+
+    def remember(uid: str, photo_id: int | None, album_id: int | None, email: str) -> None:
+        with archive.db() as conn:
+            conn.execute("INSERT OR IGNORE INTO web_uploads (remote_id, photo_id, album_id, email) VALUES (?, ?, ?, ?)",
+                         (uid, photo_id, album_id, email))
+        done.append(uid)
+
+    with tempfile.TemporaryDirectory(prefix="family-website-") as tmp:
+        for i, u in enumerate(rows):
+            uid, email = str(u["id"]), _cut(u.get("email"), 254).lower()
+            ctx.progress(0.05 + 0.1 * i / max(1, len(rows)), f"Downloading photos added on the family website… {i + 1} of {len(rows)}")
+            with archive.db() as conn:
+                if conn.execute("SELECT 1 FROM web_uploads WHERE remote_id = ?", (uid,)).fetchone():
+                    done.append(uid)  # collected by a sync that didn't get to clear it
+                    continue
+            album_id = slugs.get(u.get("album"))
+            if uid in taken_out or album_id is None:
+                remember(uid, None, album_id, email)  # taken back out before it was collected
+                continue
+            data = cf.r2_get(account, bucket, f"u/{uid}/original")
+            if data is None:  # gone from storage (kept 30 days at most)
+                remember(uid, None, album_id, email)
+                problems += 1
+                continue
+            path = Path(tmp) / uid / _file_name(u.get("filename"), u.get("type"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            photo_id = None
+            try:
+                importer.import_file(archive, path)
+                sha = imaging.sha256_file(path)
+                with archive.db() as conn:
+                    row = conn.execute("SELECT id FROM photos WHERE sha256 = ?", (sha,)).fetchone()
+                photo_id = row[0] if row else None
+            except importer.ImportFileError as e:
+                log.warning("Couldn't import a photo uploaded on the website (%s): %s", uid, e)
+            with archive.db() as conn:
+                if photo_id is None:
+                    problems += 1
+                    name = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
+                                        (email,)).fetchone()
+                    conn.execute(
+                        "INSERT OR IGNORE INTO web_conflicts (remote_id, photo_id, album_id, field, web_value, reason, "
+                        "email, name, created_at) VALUES (?, NULL, ?, 'upload', ?, 'unreadable', ?, ?, ?)",
+                        (uid, album_id, _cut(u.get("filename"), 200), email, name[0] if name else "",
+                         _cut(u.get("created_at")) or service.now_iso()),
+                    )
+                else:
+                    who = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
+                                       (email,)).fetchone()
+                    # Where it came from, instead of the temporary folder it was downloaded to.
+                    conn.execute("UPDATE photos SET source_folder = ? WHERE id = ? AND source_folder = ?",
+                                 (f"Family website (added by {who[0] if who else email})", photo_id, str(path.parent)))
+                    albums.add_photos(conn, album_id, [photo_id])
+                    added += 1
+            if photo_id is not None:
+                xmp.write_sidecars(archive, [photo_id])
+            remember(uid, photo_id, album_id, email)
+    return done, added, problems
+
+
+def clear_uploads(cf: Cloudflare, cfg: dict[str, Any], ids: list[str]) -> None:
+    bucket = cfg.get("r2_bucket")
+    account, db = cfg["account_id"], cfg["d1_id"]
+    for uid in ids:
+        if bucket:
+            for key in UPLOAD_KEYS:
+                cf.r2_delete(account, bucket, f"u/{uid}/{key}")
+    for i in range(0, len(ids), 50):
+        chunk = ids[i:i + 50]
+        cf.query(account, db, f"DELETE FROM uploads WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+
+
 def clear(cf: Cloudflare, cfg: dict[str, Any], ids: list[int]) -> None:
     for i in range(0, len(ids), 50):
         chunk = ids[i:i + 50]
@@ -201,9 +306,10 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
     archive: Archive = ctx.archive
     ctx.progress(0.02, "Checking the family website for changes…", force=True)
     rows = pull(cf, cfg)
-    if not rows:
+    uploads, added, problems = collect_uploads(ctx, cfg, cf, rows)
+    if not rows and not uploads:
         service.save_config(archive, {**cfg, "synced_at": service.now_iso()})
-        return {"applied": 0, "conflicts": 0, "published": False}
+        return {"applied": 0, "conflicts": 0, "added": 0, "published": False}
 
     ctx.progress(0.1, f"Adding {len(rows):,} {'change' if len(rows) == 1 else 'changes'} from the family website…", force=True)
     sync_id = secrets.token_hex(4)
@@ -215,16 +321,17 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
         xmp.write_sidecars(archive, sorted(s.changed_photos))
 
     published = False
-    if s.done:
+    if s.done or uploads:
         # The website must show the archive as it is now (changes applied,
         # conflicts left as the archive has them) before the changes it lays
         # over the albums are cleared. Otherwise they'd vanish for a moment.
         service.publish(ctx, cfg, cf, start=0.2)
         published = True
         clear(cf, cfg, s.done)
+        clear_uploads(cf, cfg, uploads)
     service.save_config(archive, {**(service.config(archive) or cfg), "synced_at": service.now_iso()})
-    return {"applied": s.applied, "conflicts": s.conflicts, "published": published,
-            "more": len(rows) >= BATCH and bool(s.done)}
+    return {"applied": s.applied, "conflicts": s.conflicts + problems, "added": added, "published": published,
+            "more": (len(rows) >= BATCH and bool(s.done)) or len(uploads) >= UPLOAD_BATCH}
 
 
 @handler("share_sync")
@@ -235,11 +342,12 @@ def run_sync(ctx: JobContext) -> dict:
     cf = service.client()
     if service.ensure_d1_schema(cf, cfg):
         service.save_config(ctx.archive, cfg)
-    total = {"applied": 0, "conflicts": 0, "published": False}
+    total = {"applied": 0, "conflicts": 0, "added": 0, "published": False}
     while True:
         result = sync(ctx, service.config(ctx.archive) or cfg, cf)
         total["applied"] += result["applied"]
         total["conflicts"] += result["conflicts"]
+        total["added"] += result["added"]
         total["published"] |= result["published"]
         if not result.get("more"):
             return total

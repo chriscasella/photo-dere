@@ -260,3 +260,81 @@ test("editors can't flood the inbox", async () => {
   }
   assert.equal((await edit(e, "amy@example.com", { photo: PHOTO, field: "title", value: "z" })).status, 429);
 });
+
+// --- Photos editors upload ---------------------------------------------------------------
+
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]);
+const upload = (e, email, opts = {}) => call(e, keys, "/api/albums/lake/uploads", {
+  email, method: "POST", raw: opts.raw ?? JPEG,
+  headers: { "Content-Type": "image/jpeg", "X-File-Name": encodeURIComponent("Grandpa's boat.jpg"), ...(opts.headers || {}) },
+});
+
+test("editors upload photos; the original is kept, never shown", async () => {
+  const e = env();
+  assert.equal((await upload(e, "ruth@example.com")).status, 403, "a viewer can't");
+  assert.equal((await upload(e, "joe@example.com")).status, 404);
+  assert.equal((await upload(e, "amy@example.com", { headers: { "Content-Type": "image/heic" } })).status, 415);
+  assert.equal((await upload(e, "amy@example.com", { headers: { "Content-Type": "text/html" } })).status, 415);
+  assert.equal((await upload(e, "amy@example.com", { headers: { "Content-Length": String(101 * 1024 * 1024) } })).status, 413);
+  assert.equal((await upload(e, "amy@example.com", { headers: { Origin: "https://evil.example" } })).status, 403);
+  assert.equal(e.BUCKET.objects.size, 0);
+
+  const r = await upload(e, "amy@example.com");
+  assert.equal(r.status, 200, await r.clone().text());
+  const { id, by } = await r.json();
+  assert.match(id, /^u[0-9a-f]{24}$/);
+  assert.equal(by, "Aunt Amy");
+  assert.deepEqual([...e.BUCKET.objects.keys()], [`u/${id}/original`]);
+  const [row] = e.DB.table("uploads");
+  assert.deepEqual([row.album, row.email, row.filename, row.type, row.size, row.has_preview], ["lake", "amy@example.com", "Grandpa's boat.jpg", "image/jpeg", 10, 0]);
+
+  // Before its web copies arrive it shows as waiting, with nothing to load.
+  let p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === id);
+  assert.deepEqual([p.src, p.thumb, p.uploaded, p.uploadedBy, p.pending], [null, null, true, "Aunt Amy", true]);
+
+  const copy = (which, email = "amy@example.com", extra = {}) => call(e, keys, `/api/albums/lake/uploads/${id}/${which}.jpg`, {
+    email, method: "PUT", raw: JPEG, headers: { "Content-Type": "image/jpeg", "X-Width": "2048", "X-Height": "1536", ...extra },
+  });
+  assert.equal((await copy("p", "ruth@example.com")).status, 403);
+  assert.equal((await copy("p", "amy@example.com", { "Content-Type": "image/png" })).status, 415);
+  assert.equal((await copy("p")).status, 200);
+  assert.equal((await copy("t")).status, 200);
+  p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === id);
+  assert.equal(p.src, `/albums/lake/u/${id}/p.jpg`);
+  assert.equal(p.thumb, `/albums/lake/u/${id}/t.jpg`);
+  assert.deepEqual([p.w, p.h], [2048, 1536]);
+
+  const shown = await call(e, keys, p.src, { email: "ruth@example.com" });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get("Content-Type"), "image/jpeg");
+  assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), JPEG);
+  assert.equal((await call(e, keys, p.src, { email: "joe@example.com" })).status, 404, "not to someone it isn't shared with");
+  assert.equal((await call(e, keys, `/albums/wedding/u/${id}/p.jpg`, { email: "joe@example.com" })).status, 404, "nor through another album");
+  assert.equal((await call(e, keys, `/albums/lake/u/${id}/original`, { email: "amy@example.com" })).status, 404, "the original, never");
+
+  // Details for the new photo are changes aimed at it, like any other.
+  assert.equal((await edit(e, "amy@example.com", { photo: id, field: "title", value: "Grandpa's boat" })).status, 200);
+  assert.equal((await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === id).title, "Grandpa's boat");
+  assert.equal((await edit(e, "amy@example.com", { photo: `u${"0".repeat(24)}`, field: "title", value: "x" })).status, 404);
+});
+
+test("uploads can't fill up the storage", async () => {
+  const e = env();
+  const now = new Date().toISOString();
+  for (let i = 0; i < 200; i++) {
+    e.DB.exec("INSERT INTO uploads (id, album, email, size, created_at) VALUES (?, 'lake', 'amy@example.com', 1, ?)", `u${String(i).padStart(24, "0")}`, now);
+  }
+  assert.equal((await upload(e, "amy@example.com")).status, 429);
+  e.DB.exec("DELETE FROM uploads");
+  e.DB.exec("INSERT INTO uploads (id, album, email, size, created_at) VALUES ('ubig', 'lake', 'zed@example.com', ?, ?)", 2 * 1024 ** 3 - 5, now);
+  assert.equal((await upload(e, "amy@example.com")).status, 429, "2 GB waiting at most");
+});
+
+test("without R2, nobody is offered uploads", async () => {
+  const e = env();
+  delete e.BUCKET;
+  assert.equal((await upload(e, "amy@example.com")).status, 503);
+  const data = await albumJson(e, "amy@example.com");
+  assert.equal(data.editable, true);
+  assert.equal(data.canUpload, false);
+});

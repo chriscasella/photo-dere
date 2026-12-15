@@ -37,6 +37,8 @@ class FakeCloudflare:
         self.types: dict[str, str] = {}  # stored file → the type Cloudflare will serve it as
         self.sessions: dict[str, dict] = {}
         self.events: list[str] = []
+        self.r2 = "ok"  # or "not_enabled", "no_permission"
+        self.buckets: dict[str, dict] = {}  # name → {"lifecycle": …, "objects": {key: bytes}}
         self._n = 0
 
     def _id(self, prefix: str) -> str:
@@ -44,6 +46,8 @@ class FakeCloudflare:
         return f"{prefix}-{self._n}"
 
     def request(self, method, url, headers, body, timeout):
+        if url.startswith("https://acc1.r2.cloudflarestorage.com/"):
+            return self.s3(method, url, headers)
         assert url.startswith(API + "/")
         path = url[len(API):]
         self.calls.append((method, path))
@@ -53,14 +57,57 @@ class FakeCloudflare:
         if headers.get("Authorization") != f"Bearer {TOKEN}" and "/workers/assets/upload" not in path:
             return 403, json.dumps({"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}).encode()
         data = json.loads(body) if body and headers.get("Content-Type") == "application/json" else None
-        status, result = self.route(method, path.split("?")[0], path, data, body or b"", headers)
-        return status, json.dumps({"success": status < 400, "errors": [] if status < 400 else [{"code": 1, "message": "x"}],
+        status, result, *code = self.route(method, path.split("?")[0], path, data, body or b"", headers)
+        return status, json.dumps({"success": status < 400, "errors": [] if status < 400 else [{"code": code[0] if code else 1, "message": "x"}],
                                    "result": result}).encode()
+
+    def s3(self, method, url, headers):
+        """R2's S3-compatible address: checks the request is signed with the token."""
+        import hashlib
+        from datetime import datetime, timezone
+
+        from app.share.cloudflare import sigv4
+
+        when = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        expected = sigv4(method, url, "tok-id", hashlib.sha256(TOKEN.encode()).hexdigest(), now=when)
+        self.calls.append((method, url))
+        if headers.get("Authorization") != expected["Authorization"]:
+            return 403, b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+        bucket, key = url.split("/", 3)[3].split("/", 1)
+        if bucket not in self.buckets:
+            return 404, b"<Error><Code>NoSuchBucket</Code></Error>"
+        objects = self.buckets[bucket]["objects"]
+        if method == "GET":
+            return (200, objects[key]) if key in objects else (404, b"<Error><Code>NoSuchKey</Code></Error>")
+        if method == "DELETE":
+            objects.pop(key, None)
+            self.events.append(f"r2-delete {key}")
+            return 204, b""
+        return 405, b""
 
     def route(self, method, path, full, data, body, headers):  # noqa: C901
         a = r"/accounts/acc1"
         if (method, path) == ("GET", "/accounts"):
             return 200, [{"id": "acc1", "name": "Chris's account"}]
+        if (method, path) == ("GET", "/user/tokens/verify"):
+            return 200, {"id": "tok-id", "status": "active"}
+        if m := re.fullmatch(rf"{a}/r2/buckets(?:/([^/]+))?(/lifecycle)?", path):
+            if self.r2 == "not_enabled":
+                return 403, None, 10042
+            if self.r2 == "no_permission":
+                return 403, None, 10000
+            name = m.group(1)
+            if m.group(2):
+                self.buckets[name]["lifecycle"] = data
+                return 200, {}
+            if method == "GET":
+                return 200, {"buckets": [{"name": n} for n in self.buckets]}
+            if method == "POST":
+                self.buckets[data["name"]] = {"lifecycle": None, "objects": {}}
+                return 200, {"name": data["name"]}
+            if method == "DELETE":
+                self.buckets.pop(name, None)
+                return 200, {}
         if path == f"{a}/workers/subdomain":
             if method == "GET":
                 return (200, {"subdomain": self.subdomain}) if self.subdomain else (404, None)

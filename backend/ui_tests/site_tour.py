@@ -93,7 +93,7 @@ def wait_for_site() -> None:
     raise RuntimeError("site did not start")
 
 
-def tour(page: Page, shots: Path) -> None:
+def tour(page: Page, shots: Path, scans: Path) -> None:
     shot = lambda name: page.screenshot(path=shots / f"{name}.png")  # noqa: E731
     page.context.add_cookies([{"name": "as", "value": "ruth@example.com", "url": SITE}])
 
@@ -231,10 +231,10 @@ def tour(page: Page, shots: Path) -> None:
     page.wait_for_timeout(1200)
     shot("s11-phone-map")
 
-    editing(page, shot)
+    editing(page, shot, scans)
 
 
-def editing(page: Page, shot) -> None:
+def editing(page: Page, shot, scans: Path) -> None:
     """An editor changes the album right on the website; a viewer sees it, but can't change it."""
     page.set_viewport_size({"width": 1440, "height": 900})
     page.emulate_media(color_scheme="light")
@@ -297,11 +297,30 @@ def editing(page: Page, shot) -> None:
     expect(page.locator(".tile")).to_have_count(12)
     expect(page.locator(".toast")).to_contain_text("2 photos taken out")
 
+    # Adding photos: the browser makes the copies everyone sees; HEIC is refused with a way forward.
+    heic = scans.parent / "IMG_0001.HEIC"
+    heic.write_bytes(b"not readable here")
+    photo = sorted(scans.rglob("*.jpg"))[-1]
+    page.locator("input[type=file]").set_input_files([str(photo), str(heic)])
+    panel = page.locator(".upload-panel")
+    expect(panel.get_by_role("strong")).to_have_text("1 of 2 photos added", timeout=20000)
+    expect(panel).to_contain_text("can't read HEIC photos yet")
+    expect(page.locator(".tile")).to_have_count(13)
+    page.wait_for_timeout(400)
+    shot("e03b-uploaded")
+    panel.get_by_role("button", name="Close").click()
+    page.locator(".tile.pending .tile-open").last.click()
+    expect(viewer.locator(".pending-note")).to_contain_text("Added here by you")
+    viewer.locator(".details.editing").get_by_label("Title").fill("Uncle Walter's new boat")
+    viewer.locator(".details.editing").get_by_label("Title").press("Enter")
+    expect(page.locator(".toast")).to_contain_text("Title saved")
+    page.keyboard.press("Escape")
+
     # Phone: the editor's details under the photo.
     page.set_viewport_size({"width": 390, "height": 844})
     page.emulate_media(color_scheme="dark")
     page.reload()
-    expect(page.locator(".tile")).to_have_count(12)
+    expect(page.locator(".tile")).to_have_count(13)
     page.get_by_role("button", name="Grandma Rose on the porch").click()
     viewer.locator(".details").scroll_into_view_if_needed()
     page.wait_for_timeout(300)
@@ -313,8 +332,9 @@ def editing(page: Page, shot) -> None:
     page.emulate_media(color_scheme="light")
     page.context.add_cookies([{"name": "as", "value": "ruth@example.com", "url": SITE}])
     page.goto(SITE + "/albums/lake-house-summers/")
-    expect(page.locator(".tile")).to_have_count(12)
+    expect(page.locator(".tile")).to_have_count(13)
     expect(page.get_by_role("button", name="Select")).to_have_count(0)
+    expect(page.get_by_role("button", name="Add Photos")).to_have_count(0)
     page.locator(".tile-open").first.click()
     expect(viewer.get_by_role("heading", name="Grandma Rose on the porch")).to_be_visible()
     expect(viewer.locator(".details.editing")).to_have_count(0)
@@ -343,7 +363,7 @@ def main() -> int:
             page.on("pageerror", lambda e: errors.append(f"{e}\n{e.stack}"))
             page.on("console", lambda m: m.type == "error" and "404" not in m.text and errors.append(m.text))
             try:
-                tour(page, shots)
+                tour(page, shots, scans)
             except Exception:
                 page.screenshot(path=shots / "FAILED.png")
                 raise

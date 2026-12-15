@@ -320,6 +320,24 @@ select.set { border-color: var(--accent); background-color: var(--accent-soft); 
 .picker-map { flex: 1; min-height: 0; border-radius: var(--radius); overflow: hidden; position: relative; isolation: isolate; }
 .picker-map .leaflet-container { width: 100%; height: 100%; font: inherit; background: #c9d6e0; cursor: crosshair; }
 .picker .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.tile-wait { display: grid; place-items: center; align-content: center; gap: 0.4rem; width: 100%; height: 100%; color: var(--muted); font-size: 0.85rem; font-weight: 600; text-align: center; padding: 0.5rem; }
+.viewer-wait { display: grid; place-items: center; gap: 0.8rem; max-width: 360px; text-align: center; color: var(--stage-muted); }
+.viewer-wait svg.icon { width: 40px; height: 40px; }
+.filmstrip button > svg.icon { margin: 15px; color: var(--stage-muted); }
+.upload-panel {
+  position: fixed; right: 16px; bottom: 16px; z-index: 30; width: 360px; max-width: calc(100% - 32px); max-height: 50vh; overflow-y: auto;
+  background: var(--surface); color: var(--text); border-radius: 16px; box-shadow: var(--shadow-lg); padding: 1rem 1.1rem; display: grid; gap: 0.6rem;
+  animation: rise 0.16s ease-out;
+}
+.upload-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 36px; }
+.upload-head .btn[hidden] { display: none; }
+.upload-panel progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.upload-panel p { margin: 0; font-size: 0.85rem; }
+.upload-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.upload-list li { display: grid; gap: 0.1rem; font-size: 0.9rem; }
+.upload-list li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.upload-list .ok { color: var(--ok); }
+.upload-list .bad { color: var(--danger); font-weight: 600; }
 .map-pin {
   display: block; width: 28px; height: 28px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
   background: var(--accent); border: 3px solid #fff; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4); box-sizing: border-box;

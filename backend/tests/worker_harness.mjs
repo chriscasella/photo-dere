@@ -91,6 +91,26 @@ export class FakeD1 {
   }
 }
 
+/** R2, in memory: put (streams too), get, delete. */
+export class FakeR2 {
+  constructor() {
+    this.objects = new Map();
+  }
+  async put(key, body, opts = {}) {
+    const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+    const obj = { key, size: bytes.length, bytes, httpMetadata: opts.httpMetadata || {} };
+    this.objects.set(key, obj);
+    return { key, size: obj.size, httpMetadata: obj.httpMetadata };
+  }
+  async get(key) {
+    const obj = this.objects.get(key);
+    return obj ? { key, size: obj.size, httpMetadata: obj.httpMetadata, body: new Response(obj.bytes).body } : null;
+  }
+  async delete(keys) {
+    for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
+  }
+}
+
 const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
   ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain" };
 
@@ -114,16 +134,25 @@ export function assetsFrom(source) {
   };
 }
 
-export function makeEnv({ keys, acl, assets, db = new FakeD1(), title = "Family Photos" }) {
-  return { ACL: JSON.stringify(acl), SITE_TITLE: title, ACCESS_AUD: AUD, ACCESS_CERTS: keys.certs, ASSETS: assets, DB: db };
+export function makeEnv({ keys, acl, assets, db = new FakeD1(), bucket = new FakeR2(), title = "Family Photos" }) {
+  return { ACL: JSON.stringify(acl), SITE_TITLE: title, ACCESS_AUD: AUD, ACCESS_CERTS: keys.certs, ASSETS: assets, DB: db, BUCKET: bucket };
 }
 
-export async function call(env, keys, path, { email, method = "GET", body, headers = {}, token } = {}) {
+export async function call(env, keys, path, { email, method = "GET", body, raw, headers = {}, token } = {}) {
   const h = new Headers(headers);
   if (token !== undefined) h.set("Cf-Access-Jwt-Assertion", token);
   else if (email) h.set("Cf-Access-Jwt-Assertion", await signToken(keys, { email }));
   if (body !== undefined && !h.has("Content-Type")) h.set("Content-Type", "application/json");
-  const req = new Request(`http://site.test${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  // raw: bytes sent as they are (a file), with their length, the way a browser sends a file.
+  if (raw !== undefined && !h.has("Content-Length")) h.set("Content-Length", String(raw.length));
+  const payload = raw !== undefined ? raw : body === undefined ? undefined : JSON.stringify(body);
+  const req = new Request(`http://site.test${path}`, { method, headers: h, body: payload });
+  if (raw !== undefined) {
+    // Node's Request drops a Content-Length set by hand; Cloudflare passes the browser's on.
+    const len = h.get("Content-Length");
+    const get = req.headers.get.bind(req.headers);
+    req.headers.get = (k) => (k.toLowerCase() === "content-length" ? len : get(k));
+  }
   return worker.fetch(req, env);
 }
 

@@ -19,7 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 from playwright.sync_api import Page, expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -316,6 +316,36 @@ def editing(page: Page, shot, scans: Path) -> None:
     expect(page.locator(".toast")).to_contain_text("Title saved")
     page.keyboard.press("Escape")
 
+    # A colorized version, made in another program: it takes the photo's place, and can be taken back.
+
+    with Image.open(photo) as im:
+        color = ImageOps.colorize(ImageOps.grayscale(im), "#20304a", "#ffe9c4")
+    colorized = scans.parent / "porch colorized.png"
+    color.save(colorized)
+    page.locator(".tile-open").first.click()
+    form = viewer.locator(".details.editing")
+    shown = viewer.locator(".viewer-stage > img")
+    before = shown.get_attribute("src")
+    form.get_by_role("button", name="Add a Restored Version").click()
+    box = page.get_by_role("dialog", name="Add a restored version")
+    expect(box.get_by_role("button", name="Add This Version")).to_be_disabled()
+    box.locator("input[type=file]").set_input_files(str(colorized))
+    box.get_by_label("What was done to it").select_option("colorize")
+    expect(box.get_by_role("button", name="Add This Version")).to_be_enabled()
+    page.wait_for_timeout(300)
+    shot("e03c-add-version")
+    box.get_by_role("button", name="Add This Version").click()
+    expect(page.locator(".toast")).to_contain_text("New version added", timeout=20000)
+    expect(form.get_by_text("Colorized version added by you.")).to_be_visible()
+    assert "/u/u" in (shown.get_attribute("src") or ""), shown.get_attribute("src")
+    viewer.get_by_role("button", name="Before & after").click()
+    page.wait_for_timeout(400)
+    shot("e03d-version-compare")
+    form.get_by_role("button", name="Take It Back").click()
+    expect(page.locator(".toast")).to_contain_text("Version taken back")
+    expect(shown).to_have_attribute("src", before)
+    page.keyboard.press("Escape")
+
     # Phone: the editor's details under the photo.
     page.set_viewport_size({"width": 390, "height": 844})
     page.emulate_media(color_scheme="dark")
@@ -358,7 +388,7 @@ def main() -> int:
     try:
         wait_for_site()
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", headless=True)
+            browser = p.chromium.launch(channel=os.environ.get("UI_TOUR_BROWSER", "msedge"), headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on("pageerror", lambda e: errors.append(f"{e}\n{e.stack}"))
             page.on("console", lambda m: m.type == "error" and "404" not in m.text and errors.append(m.text))

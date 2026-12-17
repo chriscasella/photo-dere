@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .. import albums, imaging, importer, metadata, xmp
+from .. import albums, imaging, importer, metadata, versions, xmp
 from ..archive import Archive
 from ..fuzzydate import DateParseError, parse as parse_date
 from ..jobs import JobContext, handler
@@ -209,21 +209,47 @@ def _file_name(name: Any, mime: Any) -> str:
     return (stem[:120] or "photo") + ext
 
 
+def add_version(archive: Archive, uid: str, path: Path, photo_uuid: str, kind: str, model: str, who: str) -> int | None:
+    """Keep an uploaded picture as a new version of a photo, and show it (the
+    original scan stays, and can be shown again). Returns the photo's id, or
+    None when the photo is gone. Raises UnreadableImageError."""
+    with archive.db() as conn:
+        photo = conn.execute("SELECT * FROM photos WHERE uuid = ?", (photo_uuid,)).fetchone()
+        if photo is None:
+            return None
+        if conn.execute("SELECT 1 FROM derivatives WHERE photo_id = ? AND json_extract(parameters_json, '$.web_upload') = ?",
+                        (photo["id"], uid)).fetchone():
+            return int(photo["id"])  # saved by a sync that was cut short
+    if kind not in versions.OPERATION_LABELS:
+        kind = "edit"
+    img, _ = imaging.load_rgb(path)
+    versions.save_derivative(
+        archive, photo, versions.ORIGINAL, img, kind, {"web_upload": uid, "from": who},
+        # Restoring and coloring are a computer's guess, whichever program did it.
+        model_name=model or ("Another program" if kind != "edit" else None),
+        label=f"{versions.OPERATION_LABELS[kind]} by {who}",
+    )
+    return int(photo["id"])
+
+
 def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits: list[dict[str, Any]]
-                    ) -> tuple[list[str], int, int]:
-    """Download photos editors uploaded and import them into their albums.
-    Returns (upload ids to clear from the website, photos added, problems)."""
+                    ) -> tuple[list[str], int, int, int]:
+    """Download photos editors uploaded and import them into their albums, or
+    keep them as new versions of photos already there. Returns (upload ids to
+    clear from the website, photos added, versions added, problems)."""
     bucket = service.uploads_bucket(cfg) or cfg.get("r2_bucket")
     if not bucket:
-        return [], 0, 0
+        return [], 0, 0, 0
     archive: Archive = ctx.archive
     account, db = cfg["account_id"], cfg["d1_id"]
-    rows = cf.query(account, db, f"SELECT * FROM uploads ORDER BY created_at, id LIMIT {UPLOAD_BATCH}")
+    rows = cf.query(account, db,
+                    "SELECT u.*, v.photo AS version_of, v.kind AS version_kind, v.model AS version_model FROM uploads u "
+                    f"LEFT JOIN upload_versions v ON v.id = u.id ORDER BY u.created_at, u.id LIMIT {UPLOAD_BATCH}")
     taken_out = {str(e.get("photo")) for e in edits if e.get("field") == "remove_from_album"}
     with archive.db() as conn:
         slugs = {r["slug"]: r["album_id"] for r in conn.execute("SELECT slug, album_id FROM album_publish")}
     done: list[str] = []
-    added = problems = 0
+    added = new_versions = problems = 0
 
     def remember(uid: str, photo_id: int | None, album_id: int | None, email: str) -> None:
         with archive.db() as conn:
@@ -252,13 +278,24 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             photo_id = None
+            is_version = bool(u.get("version_of"))
             try:
-                importer.import_file(archive, path)
-                sha = imaging.sha256_file(path)
-                with archive.db() as conn:
-                    row = conn.execute("SELECT id FROM photos WHERE sha256 = ?", (sha,)).fetchone()
-                photo_id = row[0] if row else None
-            except importer.ImportFileError as e:
+                if is_version:
+                    with archive.db() as conn:
+                        named = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
+                                             (email,)).fetchone()
+                    photo_id = add_version(archive, uid, path, _cut(u["version_of"], 64).lower(), _cut(u.get("version_kind"), 20),
+                                           _cut(u.get("version_model"), 100), named[0] if named else email)
+                    if photo_id is None:  # the photo has gone from the archive since
+                        remember(uid, None, album_id, email)
+                        continue
+                else:
+                    importer.import_file(archive, path)
+                    sha = imaging.sha256_file(path)
+                    with archive.db() as conn:
+                        row = conn.execute("SELECT id FROM photos WHERE sha256 = ?", (sha,)).fetchone()
+                    photo_id = row[0] if row else None
+            except (importer.ImportFileError, imaging.UnreadableImageError) as e:
                 log.warning("Couldn't import a photo uploaded on the website (%s): %s", uid, e)
             with archive.db() as conn:
                 if photo_id is None:
@@ -271,6 +308,8 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
                         (uid, album_id, _cut(u.get("filename"), 200), email, name[0] if name else "",
                          _cut(u.get("created_at")) or service.now_iso()),
                     )
+                elif is_version:
+                    new_versions += 1
                 else:
                     who = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
                                        (email,)).fetchone()
@@ -279,10 +318,10 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
                                  (f"Family website (added by {who[0] if who else email})", photo_id, str(path.parent)))
                     albums.add_photos(conn, album_id, [photo_id])
                     added += 1
-            if photo_id is not None:
+            if photo_id is not None and not is_version:
                 xmp.write_sidecars(archive, [photo_id])
             remember(uid, photo_id, album_id, email)
-    return done, added, problems
+    return done, added, new_versions, problems
 
 
 def clear_uploads(cf: Cloudflare, cfg: dict[str, Any], ids: list[str]) -> None:
@@ -294,7 +333,9 @@ def clear_uploads(cf: Cloudflare, cfg: dict[str, Any], ids: list[str]) -> None:
                 cf.r2_delete(account, bucket, f"u/{uid}/{key}")
     for i in range(0, len(ids), 50):
         chunk = ids[i:i + 50]
-        cf.query(account, db, f"DELETE FROM uploads WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+        # The upload first: if this is cut short, a version must never be left looking like a new photo.
+        for table in ("uploads", "upload_versions"):
+            cf.query(account, db, f"DELETE FROM {table} WHERE id IN ({','.join('?' * len(chunk))})", chunk)
 
 
 def clear(cf: Cloudflare, cfg: dict[str, Any], ids: list[int]) -> None:
@@ -307,10 +348,10 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
     archive: Archive = ctx.archive
     ctx.progress(0.02, "Checking the family website for changes…", force=True)
     rows = pull(cf, cfg)
-    uploads, added, problems = collect_uploads(ctx, cfg, cf, rows)
+    uploads, added, new_versions, problems = collect_uploads(ctx, cfg, cf, rows)
     if not rows and not uploads:
         service.save_config(archive, {**cfg, "synced_at": service.now_iso()})
-        return {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+        return {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
 
     ctx.progress(0.1, f"Adding {len(rows):,} {'change' if len(rows) == 1 else 'changes'} from the family website…", force=True)
     sync_id = secrets.token_hex(4)
@@ -331,7 +372,7 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
         clear(cf, cfg, s.done)
         clear_uploads(cf, cfg, uploads)
     service.save_config(archive, {**(service.config(archive) or cfg), "synced_at": service.now_iso()})
-    return {"applied": s.applied, "conflicts": s.conflicts + problems, "added": added, "published": published,
+    return {"applied": s.applied, "conflicts": s.conflicts + problems, "added": added, "versions": new_versions, "published": published,
             "more": (len(rows) >= BATCH and bool(s.done)) or len(uploads) >= UPLOAD_BATCH}
 
 
@@ -343,12 +384,13 @@ def run_sync(ctx: JobContext) -> dict:
     cf = service.client()
     if service.ensure_d1_schema(cf, cfg):
         service.save_config(ctx.archive, cfg)
-    total = {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+    total = {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
     while True:
         result = sync(ctx, service.config(ctx.archive) or cfg, cf)
         total["applied"] += result["applied"]
         total["conflicts"] += result["conflicts"]
         total["added"] += result["added"]
+        total["versions"] += result["versions"]
         total["published"] |= result["published"]
         if not result.get("more"):
             return total

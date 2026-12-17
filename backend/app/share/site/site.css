@@ -320,6 +320,16 @@ select.set { border-color: var(--accent); background-color: var(--accent-soft); 
 .picker-map { flex: 1; min-height: 0; border-radius: var(--radius); overflow: hidden; position: relative; isolation: isolate; }
 .picker-map .leaflet-container { width: 100%; height: 100%; font: inherit; background: #c9d6e0; cursor: crosshair; }
 .picker .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.version-card { height: auto; max-height: 100%; overflow-y: auto; }
+.version-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+.version-pair figure { margin: 0; display: grid; gap: 0.4rem; min-width: 0; }
+.version-pair figcaption { text-align: center; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
+.version-shot { height: min(300px, 34vh); border-radius: var(--radius); background: var(--surface-2); overflow: hidden; display: grid; place-items: center; place-content: center; gap: 0.4rem; color: var(--muted); font-size: 0.9rem; text-align: center; }
+.version-shot img { max-width: 100%; max-height: min(300px, 34vh); object-fit: contain; display: block; }
+.version-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
+.version-card progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.version-card .edit-status { margin: 0; min-height: 1.4em; }
+.version-note { margin: 0; font-size: 0.9rem; }
 .tile-wait { display: grid; place-items: center; align-content: center; gap: 0.4rem; width: 100%; height: 100%; color: var(--muted); font-size: 0.85rem; font-weight: 600; text-align: center; padding: 0.5rem; }
 .viewer-wait { display: grid; place-items: center; gap: 0.8rem; max-width: 360px; text-align: center; color: var(--stage-muted); }
 .viewer-wait svg.icon { width: 40px; height: 40px; }

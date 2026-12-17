@@ -616,7 +616,7 @@ async function homePage(root) {
     )));
   // Every album's photos, to search and map them all at once. A photo in two albums shows once.
   const photos = Promise.all(me.albums.map((a) => getJson(`/albums/${a.slug}/album.json`).then(
-    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers, editable: !!d.editable })),
+    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers, editable: !!d.editable, canUpload: !!d.canUpload })),
     () => [],
   ))).then((lists) => {
     const seen = new Set();
@@ -643,7 +643,7 @@ function albumPage(root, data) {
   getJson("/api/albums").then((me) => { who.textContent = me.email || ""; who.title = me.email || ""; }, () => {});
   const head = siteHead(data.title, "");
   head.querySelector(".spacer").after(who);
-  const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable }));
+  const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable, canUpload: editable && !!d.canUpload }));
   let canUpload = false;
   // The page holds the album as it was put online; editors' changes since come from the website.
   const photos = getJson(`/albums/${album.slug}/album.json`).then((d) => {
@@ -904,6 +904,101 @@ function addPhotos(album, files, onAdded) {
   })();
 }
 
+// --- A restored or colorized version of a photo (editors) ---------------------------------
+
+const VERSION_TEXT = { restore: "Restored", colorize: "Colorized", cleanup: "Cleaned-up", upscale: "Enlarged", edit: "Edited" };
+
+/** Choose a picture made in another program and send it as a new version of this photo. */
+function addVersion(p, onDone) {
+  let file = null;
+  let busy = false;
+  const status = h("p", { className: "edit-status", role: "status" });
+  const now = h("div", { className: "version-shot" });
+  const bar = h("progress", { max: 1, value: 0, hidden: true });
+  const send = h("button", { className: "btn primary", disabled: true }, "Add This Version");
+  const say = (text, cls = "muted") => { status.className = `edit-status ${cls}`; status.textContent = text; };
+  const done = () => {
+    if (busy) return;
+    box.remove();
+    window.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(); } };
+  const empty = () => fill(now, icon("images"), h("span", {}, "No picture chosen yet"));
+  const input = h("input", {
+    type: "file", accept: "image/jpeg,image/png,image/tiff,image/webp,image/bmp", hidden: true, "aria-label": "The new version",
+    onchange: async () => {
+      const chosen = input.files[0];
+      input.value = "";
+      if (!chosen) return;
+      file = chosen;
+      send.disabled = true;
+      empty();
+      if (!fileType(file)) return say("The family archive can't read this kind of file. Save it as a JPEG or PNG first.", "bad");
+      if (file.size > 100 * 1024 * 1024) return say("Too big to add here (the most is 100 MB).", "bad");
+      try {
+        const { blob } = await webCopy(file, 800);
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (file !== chosen) return; // another one was picked meanwhile
+        fill(now, h("img", { src: data, alt: "The new version" }));
+        send.disabled = false;
+        say("Check it's the same photo, then add it.");
+      } catch {
+        say("This browser can't open that picture. Save it as a JPEG first.", "bad");
+      }
+    },
+  });
+  const kinds = [["restore", "Restored"], ["colorize", "Colorized"], ["edit", "Edited by hand"]];
+  const kind = h("select", { "aria-label": "What was done to it" }, kinds.map(([v, t]) => h("option", { value: v }, t)));
+  const choose = h("button", { className: "btn", onclick: () => input.click() }, "Choose a Picture…");
+  send.addEventListener("click", async () => {
+    busy = true;
+    send.disabled = choose.disabled = true;
+    bar.hidden = false;
+    say("Sending…");
+    const base = `/api/albums/${p.album}/uploads`;
+    let sent = null;
+    try {
+      sent = await sendFile("POST", base, file, {
+        "Content-Type": fileType(file), "X-File-Name": encodeURIComponent(file.name), "X-Version-Of": p.id, "X-Version-Kind": kind.value,
+      }, (f) => { bar.value = f * 0.8; });
+      const small = await webCopy(file, 400);
+      await sendFile("PUT", `${base}/${sent.id}/t.jpg`, small.blob, { "Content-Type": "image/jpeg" });
+      const big = await webCopy(file, 2048);
+      await sendFile("PUT", `${base}/${sent.id}/p.jpg`, big.blob, { "Content-Type": "image/jpeg", "X-Width": big.w, "X-Height": big.h });
+    } catch (e) {
+      if (sent) await getJson(`${base}/${sent.id}`, { method: "DELETE" }).catch(() => undefined); // not half a version
+      busy = false;
+      bar.hidden = true;
+      send.disabled = choose.disabled = false;
+      say(e.message, "bad");
+      return;
+    }
+    busy = false;
+    done();
+    onDone(sent.id).catch((e) => toast(e.message));
+  });
+  const box = h("div", { className: "picker", role: "dialog", "aria-modal": "true", "aria-label": "Add a restored version" },
+    h("div", { className: "picker-card version-card" },
+      h("div", { className: "picker-head" },
+        h("div", {}, h("h2", {}, "Add a Restored Version"),
+          h("p", { className: "muted" }, "It shows in place of this photo. The original scan is kept, and can be shown again.")),
+        h("button", { className: "btn icon ghost small", "aria-label": "Close", onclick: done }, icon("x", "sm"))),
+      h("div", { className: "version-pair" },
+        h("figure", {}, h("div", { className: "version-shot" }, h("img", { src: p.src, alt: "The photo now" })), h("figcaption", {}, "Now")),
+        h("figure", {}, now, h("figcaption", {}, "New version"))),
+      h("div", { className: "version-row" }, choose, input, h("label", {}, "It was ", kind)),
+      bar, status,
+      h("div", { className: "actions" }, h("button", { className: "btn", onclick: done }, "Cancel"), send)));
+  empty();
+  document.body.append(box);
+  window.addEventListener("keydown", onKey, true);
+}
+
 // --- Looking at one photo ---------------------------------------------------------------
 
 function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, restored }) {
@@ -1084,6 +1179,40 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
         p.lat !== null && p.lat !== undefined && h("small", { className: "muted" }, "On the map")),
     );
 
+    /** Show this photo the way the website has it now (a version was added or taken back). */
+    const refresh = async () => {
+      const d = await getJson(`/albums/${p.album}/album.json`);
+      const fresh = d.photos.find((q) => q.id === p.id);
+      if (!fresh) return;
+      for (const k of ["version", "originalLabel", "ow", "oh"]) delete p[k];
+      Object.assign(p, fresh);
+      p._text = undefined;
+      edited(p, false);
+      if (photos[index] === p) {
+        comparing = false;
+        render();
+      }
+    };
+    const takeBack = async (id) => {
+      await getJson(`/api/albums/${p.album}/uploads/${id}`, { method: "DELETE" });
+      await refresh();
+    };
+    const version = p.canUpload && !p.uploaded && h("div", { className: "edit-field" }, h("span", {}, "Restored or colorized"),
+      p.version && h("p", { className: "version-note" },
+        `${VERSION_TEXT[p.version.kind] || "New"} version added by ${p.version.mine ? "you" : p.version.by}.`),
+      h("div", { className: "place-row" },
+        h("button", {
+          className: "btn small", type: "button",
+          onclick: () => addVersion(p, async (id) => {
+            await refresh();
+            toast("New version added.", () => takeBack(id));
+          }),
+        }, icon("ai", "sm"), "Add a Restored Version"),
+        p.version && p.version.mine && h("button", {
+          className: "btn small ghost", type: "button",
+          onclick: () => takeBack(p.version.id).then(() => toast("Version taken back."), (e) => toast(e.message)),
+        }, icon("undo", "sm"), "Take It Back")));
+
     const note = p.uploaded ? h("p", { className: "pending-note" }, icon("plus", "sm"),
       h("span", {}, `Added here by ${p.mine ? "you" : p.uploadedBy}. It goes into the family archive the next time it's updated.`))
       : p.pending && h("p", { className: "pending-note" }, icon("undo", "sm"),
@@ -1123,6 +1252,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       place,
       people,
       text("description", "Story", p.story, true),
+      version,
       status,
       note,
       showAlbum && p.album && h("div", { className: "row-field" }, icon("album"),
@@ -1201,7 +1331,7 @@ function compare(p) {
     if (!w || !hgt) return;
     if (!sameShape) {
       const half = (w - 24) / 2;
-      area.replaceChildren(...[[p.original, "Original scan", p.ow / p.oh], [p.src, "This version", p.w / p.h]].map(([src, label, a]) => {
+      area.replaceChildren(...[[p.original, p.originalLabel || "Original scan", p.ow / p.oh], [p.src, "This version", p.w / p.h]].map(([src, label, a]) => {
         const box = fit(a, half, hgt - 36);
         return h("figure", { style: { width: `${box.width}px`, margin: "0 12px", textAlign: "center" } },
           h("img", { src, alt: label, style: { width: `${box.width}px`, height: `${box.height}px` } }),
@@ -1222,7 +1352,7 @@ function compare(p) {
     });
     area.replaceChildren(h("div", { className: "compare-frame", style: { width: `${box.width}px`, height: `${box.height}px` } },
       h("img", { src: p.src, alt: "This version", draggable: false }), before, line,
-      h("span", { className: "compare-tag left" }, "Original scan"), h("span", { className: "compare-tag right" }, "This version"), range));
+      h("span", { className: "compare-tag left" }, p.originalLabel || "Original scan"), h("span", { className: "compare-tag right" }, "This version"), range));
     setSplit(50);
   };
   new ResizeObserver(draw).observe(area);

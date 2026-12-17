@@ -5,6 +5,13 @@ interface NativeApi {
   pick_folder(): Promise<string | null>;
   pick_files(): Promise<string[] | null>;
   pick_model_file(): Promise<string | null>;
+  family_sign_in(address: string): Promise<SignInResult>;
+}
+
+export interface SignInResult {
+  ok: boolean;
+  site?: { host: string; title: string; email: string };
+  error?: string | null; // null: they closed the window
 }
 
 declare global {
@@ -38,6 +45,17 @@ export async function pickFolder(): Promise<string | null> {
   if (native) return (await native.pick_folder()) ?? null;
   const typed = window.prompt("Developer mode: type a full folder path");
   return typed?.trim() || null;
+}
+
+/** Sign in to a family website in a window of its own. */
+export async function familySignIn(address: string): Promise<SignInResult> {
+  const native = await getNative();
+  if (!native) return { ok: false, error: "Signing in needs the desktop app's own window." };
+  try {
+    return await native.family_sign_in(address);
+  } catch {
+    return { ok: false, error: "The sign-in window didn't work. Please try again." };
+  }
 }
 
 export async function pickModelFile(): Promise<string | null> {

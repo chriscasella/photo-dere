@@ -241,9 +241,11 @@ def fake(monkeypatch):
 
     cf = FakeCloudflare()
     box: dict[str, str | None] = {"token": None}
-    monkeypatch.setattr(secret_store, "save", lambda t: box.__setitem__("token", t))
-    monkeypatch.setattr(secret_store, "load", lambda: box["token"])
-    monkeypatch.setattr(secret_store, "forget", lambda: box.__setitem__("token", None))
+    # Only the Cloudflare token is faked; anything else is kept for real, in the test's own folder.
+    save, load, forget = secret_store.save, secret_store.load, secret_store.forget
+    monkeypatch.setattr(secret_store, "save", lambda t, name=None: save(t, name) if name else box.__setitem__("token", t))
+    monkeypatch.setattr(secret_store, "load", lambda name=None: load(name) if name else box["token"])
+    monkeypatch.setattr(secret_store, "forget", lambda name=None: forget(name) if name else box.__setitem__("token", None))
     monkeypatch.setattr(service, "transport_factory", lambda: cf)
     cf.box = box
     return cf

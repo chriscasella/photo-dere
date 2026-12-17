@@ -371,6 +371,22 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .share-link a { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
 .share-dialog .actions .spacer { flex: 1; }
 .modal.answers-dialog { max-width: 760px; }
+.modal.shared-dialog { max-width: 860px; }
+.family-site { margin-top: 1.1rem; }
+.family-site-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.7rem; }
+.family-site-head h3 { margin: 0; }
+.shared-albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1rem; }
+.shared-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0.5rem; max-height: 48vh; overflow-y: auto; padding: 3px; }
+.shared-photo { font: inherit; position: relative; padding: 0; border: none; border-radius: 10px; overflow: hidden; aspect-ratio: 1; background: var(--tile-bg); cursor: pointer; }
+.shared-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shared-photo:disabled { cursor: default; }
+.shared-photo:disabled img { opacity: 0.45; }
+.shared-photo.picked { box-shadow: 0 0 0 3px var(--accent); }
+.shared-photo:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.shared-check { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
+.shared-tag { font-family: inherit; position: absolute; left: 6px; bottom: 6px; padding: 0.15rem 0.5rem; border-radius: 8px; background: var(--surface); color: var(--text); font-size: 0.78rem; font-weight: 600; }
+.send-preview { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.8rem; }
+.send-preview img { width: 110px; height: 110px; object-fit: cover; border-radius: 10px; background: var(--tile-bg); }
 .answers-head { display: flex; align-items: center; gap: 0.8rem; }
 .answers-head h2 { margin: 0; }
 .answers-empty { display: grid; justify-items: center; text-align: center; gap: 0.4rem; color: var(--muted); padding: 2rem 1rem 1rem; }

@@ -27,7 +27,7 @@ const MAX_WAITING_EDITS = 20000;
 const MAX_NAME = 120;
 const MAX_DATE = 100;
 const SPOT_DECIMALS = 2; // places are shown to about a kilometre, never to the spot
-const EDIT_FIELDS = ["title", "description", "date_text", "place", "people_add", "people_remove", "remove_from_album"];
+const EDIT_FIELDS = ["title", "description", "date_text", "place", "people_add", "people_remove", "face_name", "remove_from_album"];
 const PHOTO_ID = /^[0-9a-f-]{32,36}$/i;
 const UPLOAD_ID = /^u[0-9a-f]{24}$/;
 const VERSION_KINDS = ["restore", "colorize", "cleanup", "upscale", "edit"]; // like the app's own versions
@@ -282,6 +282,15 @@ function cleanEdit(field, value) {
     if (!v) return { error: "Type a name first." };
     return v.length > MAX_NAME ? { error: "That name is too long." } : { value: v };
   }
+  if (field === "face_name") {
+    if (!value || typeof value !== "object" || !Number.isSafeInteger(value.face) || value.face < 1) {
+      return { error: "Something went wrong. Please try again." };
+    }
+    const name = typeof value.name === "string" ? clean(value.name).replace(/\s+/g, " ") : "";
+    if (!name) return { error: "Type a name first." };
+    if (name.length > MAX_NAME) return { error: "That name is too long." };
+    return { value: JSON.stringify({ face: value.face, name }), face: value.face };
+  }
   if (field === "remove_from_album") return { value: "" };
   if (field === "place") {
     if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "Something went wrong. Please try again." };
@@ -328,8 +337,13 @@ async function saveEdit(request, env, email, slug) {
   let found = false;
   if (PHOTO_ID.test(photo)) {
     const data = await publishedAlbum(request, env, album);
-    found = !!data && Array.isArray(data.photos) && data.photos.some((p) => p.id === photo);
-  } else if (UPLOAD_ID.test(photo)) {
+    const p = data && Array.isArray(data.photos) ? data.photos.find((x) => x.id === photo) : null;
+    found = !!p;
+    // A face to name must be one put online with the photo.
+    if (p && field === "face_name" && !(p.faces || []).some((f) => f.id === checked.face)) {
+      return json({ error: "That face isn't in this photo any more." }, 404);
+    }
+  } else if (UPLOAD_ID.test(photo) && field !== "face_name") { // no one has looked for faces in it yet
     found = !!(await env.DB.prepare(
       "SELECT 1 AS x FROM uploads WHERE id = ?1 AND album = ?2 AND id NOT IN (SELECT id FROM upload_versions)",
     ).bind(photo, slug).first());
@@ -392,6 +406,21 @@ function applyEdit(photo, edit) {
     photo.people = people;
   } else if (edit.field === "people_remove") {
     photo.people = (photo.people || []).filter((n) => n.toLowerCase() !== v.toLowerCase());
+    // Taking someone off a photo un-names their face in it, as in the app.
+    for (const f of photo.faces || []) if (f.name && f.name.toLowerCase() === v.toLowerCase()) f.name = null;
+  } else if (edit.field === "face_name") {
+    let n = {};
+    try {
+      n = JSON.parse(v);
+    } catch {
+      return;
+    }
+    const face = (photo.faces || []).find((f) => f.id === n.face);
+    if (!face || face.name || typeof n.name !== "string") return;
+    face.name = n.name;
+    const people = Array.isArray(photo.people) ? photo.people : [];
+    if (!people.some((x) => x.toLowerCase() === n.name.toLowerCase())) people.push(n.name);
+    photo.people = people;
   }
 }
 

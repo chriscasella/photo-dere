@@ -153,6 +153,61 @@ def test_a_change_made_in_both_places_waits_for_a_choice(client, fake, site):
     assert client.get("/api/share").json()["new_conflicts"] == 0
 
 
+
+def _face(client, photo_id, x=0.3):
+    with client.archive.db() as conn:
+        return conn.execute("INSERT INTO face_tags (photo_id, bbox_json, embedding_blob, score) VALUES (?, ?, ?, 0.9)",
+                            (photo_id, json.dumps([x, 0.2, 0.2, 0.2]), bytes(2048))).lastrowid
+
+
+def _face_name(client, face_id):
+    with client.archive.db() as conn:
+        row = conn.execute("SELECT pe.name, f.confirmed FROM face_tags f LEFT JOIN persons pe ON pe.id = f.person_id "
+                           "WHERE f.id = ?", (face_id,)).fetchone()
+    return row[0] if row[1] else None
+
+
+def test_a_face_named_on_the_website_is_named_in_the_archive(client, fake, site):
+    a, b, _ = site.uuids
+    face = _face(client, site.ids[0])
+    elsewhere = _face(client, site.ids[2])
+    site.add(a, "face_name", {"face": face, "name": "Aunt  Rose"})
+    site.add(b, "face_name", {"face": elsewhere, "name": "Nobody"})  # not a face in that photo: dropped
+    result = _sync(client)
+    assert result["applied"] == 2 and result["conflicts"] == 0
+    assert _face_name(client, face) == "Aunt Rose"
+    assert _face_name(client, elsewhere) is None
+    assert _photo(client, site.ids[0])["people"] == ["Joe", "Aunt Rose"]
+    assert _photo(client, site.ids[1])["people"] == []
+    last = client.get("/api/history/last").json()["last"]
+    assert last["by"] == "Aunt Amy"
+    # Undone like any change: the person comes off the photo and the face is unnamed.
+    assert client.post("/api/history/undo", headers=H).status_code == 200
+    assert _photo(client, site.ids[0])["people"] == ["Joe"]
+    assert _face_name(client, face) is None
+
+
+def test_a_face_named_in_both_places_waits_for_a_choice(client, fake, site):
+    from app import facematch
+
+    a, _, _ = site.uuids
+    face, same = _face(client, site.ids[0]), _face(client, site.ids[0], x=0.6)
+    facematch.name_faces(client.archive, [face], "Grandma")  # named in the app after Amy looked
+    facematch.name_faces(client.archive, [same], "Joe")
+    site.add(a, "face_name", {"face": face, "name": "Aunt Rose"})
+    site.add(a, "face_name", {"face": same, "name": "joe"})  # agrees: nothing to do
+    result = _sync(client)
+    assert result["conflicts"] == 1
+    assert _face_name(client, face) == "Grandma"
+    (c,) = client.get("/api/share/conflicts").json()["conflicts"]
+    assert (c["field"], c["label"], c["web"], c["archive"]) == ("face_name", "name of a face", "Aunt Rose", "Grandma")
+
+    assert client.post(f"/api/share/conflicts/{c['id']}", json={"use": "web"}, headers=H).status_code == 200
+    assert _face_name(client, face) == "Aunt Rose"
+    people = _photo(client, site.ids[0])["people"]
+    assert "Aunt Rose" in people and "Grandma" not in people and "Joe" in people
+
+
 def test_a_sync_cut_short_never_applies_a_change_twice(client, fake, site):
     a, _, _ = site.uuids
     site.add(a, "people_add", "Aunt Rose", id=7)

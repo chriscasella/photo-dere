@@ -258,3 +258,34 @@ def test_website_colors_match_the_app():
 def test_site_files_are_packaged():
     spec = (Path(__file__).resolve().parents[2] / "packaging" / "FamilyPhotoArchive.spec").read_text(encoding="utf-8")
     assert '"app" / "share" / "site"' in spec and '"worker.js"' in spec
+
+
+def _faces(client, photo_id, boxes, ignored=()):
+    """Faces found in a photo, as the Faces pack would leave them."""
+    with client.archive.db() as conn:
+        return [conn.execute("INSERT INTO face_tags (photo_id, bbox_json, embedding_blob, score, ignored) VALUES (?, ?, ?, 0.9, ?)",
+                             (photo_id, json.dumps(box), bytes(2048), int(i in ignored))).lastrowid
+                for i, box in enumerate(boxes)]
+
+
+def test_faces_go_up_named_or_waiting_for_a_name(client):
+    from app import facematch
+    from app.share import site as S
+
+    lake = _album(client, "Lake", client.ids[:2])
+    secret = _publish(client, lake)
+    right, left, ignored = _faces(client, client.ids[0], [[0.6, 0.2, 0.2, 0.2], [0.1, 0.2, 0.2, 0.2], [0.4, 0.2, 0.1, 0.1]],
+                                  ignored={2})
+    facematch.name_faces(client.archive, [right], "Grandma")
+
+    site = S.build(client.archive, "Family")
+    photos = {p["id"]: p for p in _data(site, secret)["photos"]}
+    with client.archive.db() as conn:
+        uuid = conn.execute("SELECT uuid FROM photos WHERE id = ?", (client.ids[0],)).fetchone()[0]
+    faces = photos[uuid]["faces"]
+    # Left to right, the one nobody wants to be asked about left off.
+    assert [(f["id"], f["name"]) for f in faces] == [(left, None), (right, "Grandma")]
+    assert photos[uuid]["people"] == ["Grandma"]
+    for f in faces:
+        assert re.fullmatch(rf"/s/{secret}/f/[0-9a-f]{{32}}\.webp", f["src"]) and f["src"] in site.files
+    assert all(p["faces"] == [] for p in photos.values() if p["id"] != uuid)

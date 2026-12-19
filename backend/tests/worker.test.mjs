@@ -17,7 +17,8 @@ const LAKE = {
   title: "Family Photos",
   album: { slug: "lake", name: "Lake house", description: "" },
   photos: [
-    { id: PHOTO, title: "Dock", date: "1958", year: 1958, place: "Lake George", people: ["Joe"], story: "", lat: 43.42, lon: -73.71 },
+    { id: PHOTO, title: "Dock", date: "1958", year: 1958, place: "Lake George", people: ["Joe"], story: "", lat: 43.42, lon: -73.71,
+      faces: [{ id: 11, src: "/s/aaa/f/1.webp", name: null }, { id: 12, src: "/s/aaa/f/2.webp", name: "Joe" }] },
     { id: PHOTO2, title: "Boat", date: "", year: null, place: "", people: [], story: "", lat: null, lon: null },
   ],
 };
@@ -214,6 +215,31 @@ test("everyone sees editors' changes straight away, in the order they were made"
     assert.deepEqual(p.changedBy, ["Aunt Amy"]);
     assert.equal(data.myEdits.length, who === "amy@example.com" ? 8 : 0);
   }
+});
+
+test("a face with no name can be named, and everyone sees it straight away", async () => {
+  const e = env();
+  const bad = async (body, status = 400) =>
+    assert.equal((await edit(e, "amy@example.com", body)).status, status, JSON.stringify(body));
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 11, name: "  " } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: "11", name: "Rose" } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 11, name: "x".repeat(121) } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 99, name: "Rose" } }, 404);
+  await bad({ photo: PHOTO2, field: "face_name", value: { face: 11, name: "Rose" } }, 404);
+  assert.equal(e.DB.table("edits").length, 0);
+
+  assert.equal((await edit(e, "amy@example.com", { photo: PHOTO, field: "face_name", value: { face: 11, name: "Aunt  Rose" } })).status, 200);
+  assert.deepEqual(JSON.parse(e.DB.table("edits")[0].value), { face: 11, name: "Aunt Rose" });
+  // A name for a face someone already named waits for the archive to decide.
+  assert.equal((await edit(e, "amy@example.com", { photo: PHOTO, field: "face_name", value: { face: 12, name: "Bob" } })).status, 200);
+  let p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === PHOTO);
+  assert.deepEqual(p.faces.map((f) => f.name), ["Aunt Rose", "Joe"]);
+  assert.deepEqual(p.people, ["Joe", "Aunt Rose"]);
+
+  // Taking someone off the photo un-names their face, as in the app.
+  await edit(e, "amy@example.com", { photo: PHOTO, field: "people_remove", value: "joe" });
+  p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === PHOTO);
+  assert.deepEqual(p.faces.map((f) => f.name), ["Aunt Rose", null]);
 });
 
 test("a place picked on the map is shown only roughly", async () => {

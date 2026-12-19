@@ -39,7 +39,7 @@ DETAILS = [
 def build_site(work: Path, scans: Path) -> tuple[Path, Path]:
     os.environ.update(PHOTO_ARCHIVE_DATA_DIR=str(work / "appdata"), PHOTO_ARCHIVE_AI_DIR=str(work / "ai"))
     sys.path.insert(0, str(BACKEND))
-    from app import albums, importer, metadata
+    from app import albums, facematch, importer, metadata
     from app.archive import open_or_create
     from app.share import site as S
 
@@ -57,6 +57,11 @@ def build_site(work: Path, scans: Path) -> tuple[Path, Path]:
             metadata.apply_edit(conn, [pid], {"place": {"lat": spot[0], "lon": spot[1], "precision": "exact"}})
         metadata.apply_edit(conn, ids[4:6], {"location": "Albany, New York", "people": ["Mom", "Dad"],
                                              "place": {"lat": 42.6526, "lon": -73.7562, "precision": "town"}})
+        # Faces found in the porch photo: Grandma and Joe named, one no one has named yet.
+        found = [conn.execute("INSERT INTO face_tags (photo_id, bbox_json, embedding_blob, score) VALUES (?, ?, ?, 0.9)",
+                              (ids[0], json.dumps([x, 0.25, 0.18, 0.24]), bytes(2048))).lastrowid for x in (0.12, 0.42, 0.7)]
+        facematch.name_faces_in(conn, [found[0]], "Grandma")
+        facematch.name_faces_in(conn, [found[2]], "Joe")
         album = albums.create(conn, "Lake house summers", "Summers at the lake, 1955–1965.", ids)
         albums.set_people(conn, album, [{"email": "ruth@example.com", "name": "Ruth"},
                                         {"email": "amy@example.com", "name": "Aunt Amy", "role": "editor"}])
@@ -117,6 +122,19 @@ def tour(page: Page, shots: Path, scans: Path) -> None:
     expect(viewer.locator(".ai-note")).to_contain_text("colorized by a computer")
     page.wait_for_timeout(400)
     shot("s03-viewer")
+
+    # Every face shows, named or not; a viewer can say who an unnamed one is.
+    faces = viewer.locator(".faces .face")
+    expect(faces).to_have_count(3)
+    expect(faces.nth(0)).to_contain_text("Grandma")
+    expect(faces.nth(2)).to_contain_text("Joe")
+    viewer.get_by_role("button", name="Who is this? (face 2 from the left)").click()
+    viewer.get_by_label("Who is face 2 from the left?").fill("Aunt Ruth")
+    viewer.locator(".face-form").get_by_role("button", name="Send").click()
+    expect(page.locator(".toast")).to_contain_text("It's been sent")
+    expect(faces.nth(1)).to_contain_text("Aunt Ruth? (sent)")
+    page.wait_for_timeout(300)
+    shot("s03b-face-told")
 
     viewer.get_by_role("button", name="Before & after").click()
     expect(viewer.locator(".compare-frame")).to_be_visible()
@@ -254,6 +272,14 @@ def editing(page: Page, shot, scans: Path) -> None:
     title.fill("Grandma Rose on the porch")
     title.press("Enter")
     expect(page.locator(".toast")).to_contain_text("Title saved")
+    form.get_by_role("button", name="Who is this? (face 2 from the left)").click()
+    form.get_by_label("Who is face 2 from the left?").fill("Cousin Bea")
+    page.wait_for_timeout(200)
+    shot("e00-naming-a-face")
+    form.locator(".face-form").get_by_role("button", name="Save").click()
+    expect(page.locator(".toast")).to_contain_text("Name saved")
+    expect(form.locator(".faces .face").nth(1)).to_contain_text("Cousin Bea")
+    expect(form.locator(".chip", has_text="Cousin Bea")).to_be_visible()
     when = form.get_by_label("When")
     when.fill("about 1957")
     when.press("Tab")
@@ -369,6 +395,7 @@ def editing(page: Page, shot, scans: Path) -> None:
     expect(viewer.get_by_role("heading", name="Grandma Rose on the porch")).to_be_visible()
     expect(viewer.locator(".details.editing")).to_have_count(0)
     expect(viewer.get_by_text("about 1957")).to_be_visible()
+    expect(viewer.locator(".faces .face").nth(1)).to_contain_text("Cousin Bea")
     expect(viewer.locator("form.ask")).to_be_visible()
     shot("e05-viewer-sees-changes")
 

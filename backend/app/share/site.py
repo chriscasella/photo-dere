@@ -4,7 +4,8 @@ see which album.
 Only what an album shows goes online: the version of each photo shown in the
 album, at the ~2048px preview size already in the cache (no EXIF, so no GPS
 or file details), its thumbnail, and its title, date, place name, people and
-story. A photo with a place on the map goes up with that spot rounded to about
+story, and a small picture of each face found in it with who it is (or that
+no one has said yet, so family can name them). A photo with a place on the map goes up with that spot rounded to about
 a kilometre (two decimal places), so the website's map never pins a house. With "include originals", the original scan's preview goes too, for
 before and after. Originals and full-size files never leave the computer.
 
@@ -28,7 +29,7 @@ from typing import Any
 
 from PIL import Image
 
-from .. import albums, places, versions
+from .. import albums, facematch, places, versions
 from ..archive import Archive
 from ..export import AI_SUFFIX
 from ..metadata import photo_lists
@@ -227,6 +228,7 @@ def _photo_entry(archive: Archive, conn: sqlite3.Connection, site: Site, secret:
         "w": w,
         "h": h,
         "original": None,
+        "faces": _faces(archive, conn, site, secret, photo["id"]),
     }
     if include_originals and version_id != versions.ORIGINAL:
         orig = versions.display_file(archive, conn, photo, versions.ORIGINAL, "preview")
@@ -234,6 +236,25 @@ def _photo_entry(archive: Archive, conn: sqlite3.Connection, site: Site, secret:
         site.add(o)
         entry["original"], (entry["ow"], entry["oh"]) = o.path, _image_size(orig)
     return entry
+
+
+def _faces(archive: Archive, conn: sqlite3.Connection, site: Site, secret: str, photo_id: int) -> list[dict[str, Any]]:
+    """The faces found in a photo, left to right: each one's little picture
+    and who it is, or None when no one has said yet. Faces someone chose not
+    to be asked about stay off, unless they were named after all."""
+    rows = conn.execute(
+        "SELECT f.id, f.bbox_json, pe.name FROM face_tags f LEFT JOIN persons pe ON pe.id = f.person_id "
+        "WHERE f.photo_id = ? AND (f.ignored = 0 OR f.person_id IS NOT NULL)", (photo_id,)
+    ).fetchall()
+    out = []
+    for r in sorted(rows, key=lambda r: json.loads(r["bbox_json"])[0]):
+        crop = facematch.crop_file(archive, r["id"])
+        if crop is None:
+            continue
+        f = _disk_file(f"/s/{secret}/f/{{sha}}.webp", crop)
+        site.add(f)
+        out.append({"id": r["id"], "src": f.path, "name": r["name"]})
+    return out
 
 
 def static_version() -> str:

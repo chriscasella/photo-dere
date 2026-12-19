@@ -676,7 +676,7 @@ function albumPage(root, data) {
 
 const CHANGE_TEXT = {
   title: "Title saved", description: "Story saved", date_text: "Date saved", place: "Place saved",
-  people_add: "Person added", people_remove: "Person taken off",
+  people_add: "Person added", people_remove: "Person taken off", face_name: "Name saved",
 };
 
 const roundSpot = (n) => Math.round(n * 100) / 100; // about a kilometre, like the rest of the website
@@ -700,13 +700,21 @@ function applyChange(p, field, value) {
     p.people = [...(p.people || []), value];
   } else if (field === "people_remove") {
     p.people = (p.people || []).filter((n) => n.toLowerCase() !== value.toLowerCase());
+    // Taking someone off a photo un-names their face in it, as in the app.
+    for (const f of p.faces || []) if (f.name && f.name.toLowerCase() === value.toLowerCase()) f.name = null;
+  } else if (field === "face_name") {
+    const v = JSON.parse(value);
+    const face = (p.faces || []).find((f) => f.id === v.face);
+    if (face) face.name = v.name;
+    if (!(p.people || []).some((n) => n.toLowerCase() === v.name.toLowerCase())) p.people = [...(p.people || []), v.name];
   }
   p._text = undefined;
 }
 
 const snapshot = (p) => ({
   title: p.title, story: p.story, date: p.date, dateAbout: p.dateAbout, year: p.year, place: p.place,
-  lat: p.lat, lon: p.lon, people: [...(p.people || [])], pending: p.pending, mine: p.mine,
+  lat: p.lat, lon: p.lon, people: [...(p.people || [])], faces: (p.faces || []).map((f) => ({ ...f })),
+  pending: p.pending, mine: p.mine,
 });
 
 async function sendChange(p, field, value, base) {
@@ -1006,6 +1014,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
   let index = null;
   let comparing = false;
   let showDetails = true; // on phones the details sit under the photo
+  let namingFace = null; // the face someone is saying who it is
   let el = null;
   let touchX = null;
 
@@ -1058,9 +1067,13 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
     rows.push(h("h2", {}, p.title || "Untitled photo"));
     if (p.date) rows.push(h("div", { className: "row-field" }, icon("date"), h("div", {}, h("p", {}, p.date), p.dateAbout && h("p", { className: "muted" }, p.dateAbout))));
     if (p.place) rows.push(h("div", { className: "row-field" }, icon("place"), h("p", {}, p.place)));
-    if (p.people.length) {
+    rows.push(facesRow(p));
+    const onFaces = new Set((p.faces || []).filter((f) => f.name).map((f) => f.name.toLowerCase()));
+    const others = (p.people || []).filter((n) => !onFaces.has(n.toLowerCase()));
+    if (others.length) {
       rows.push(h("div", { className: "row-field" }, icon("people"),
-        h("ul", { className: "chips", "aria-label": "People" }, p.people.map((n) => h("li", { className: "chip" }, n)))));
+        h("ul", { className: "chips", "aria-label": onFaces.size ? "Also in it" : "People" },
+          others.map((n) => h("li", { className: "chip" }, n)))));
     }
     if (p.story) rows.push(h("div", {}, h("h3", {}, "Story"), h("p", { className: "story" }, p.story)));
     if (showAlbum && p.album) {
@@ -1074,6 +1087,80 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
     }
     if (p.answers && !p.uploaded) rows.push(askForm(p));
     return h("aside", { className: "details", "aria-label": "About this photo" }, rows);
+  }
+
+  /** The faces found in the photo, left to right, each with its name or
+   * "Who is this?". Editors' names go in like any change; anyone who can send
+   * answers sends theirs to whoever shared the album. */
+  function facesRow(p, status) {
+    const faces = p.faces || [];
+    if (!faces.length) return null;
+    const canName = p.editable || (p.answers && !p.uploaded);
+    status ??= h("p", { className: "edit-status", role: "status" });
+    const naming = faces.findIndex((f) => f.id === namingFace && !f.name);
+    const where = (i) => faces.length === 1 ? "this face" : `face ${i + 1} from the left`;
+    const tile = (f, i) => {
+      const pic = h("img", { src: f.src, alt: "", loading: "lazy" });
+      if (f.name) return h("li", { className: "face named" }, pic, h("span", { className: "face-name" }, f.name));
+      if (f.told) return h("li", { className: "face" }, pic, h("span", { className: "face-name muted" }, `${f.told}? (sent)`));
+      if (!canName) return h("li", { className: "face" }, pic, h("span", { className: "face-name muted" }, "Unknown"));
+      return h("li", { className: `face${i === naming ? " naming" : ""}` },
+        h("button", {
+          className: "face-ask", type: "button", "aria-label": `Who is this? (${where(i)})`, "aria-expanded": String(i === naming),
+          onclick: () => { namingFace = i === naming ? null : f.id; refreshDetails(".face-input"); },
+        }, pic, h("span", { className: "face-name" }, "Who is this?")));
+    };
+
+    let form = null;
+    if (naming >= 0) {
+      const f = faces[naming];
+      const input = h("input", {
+        type: "text", className: "face-input", maxLength: 120, placeholder: "Their name", autocomplete: "off",
+        "aria-label": `Who is ${where(naming)}?`, list: "face-names",
+        onkeydown: (e) => {
+          if (e.key === "Enter") { e.preventDefault(); void give(); }
+          if (e.key === "Escape") { e.stopPropagation(); namingFace = null; refreshDetails(); }
+        },
+      });
+      const give = async () => {
+        const name = input.value.replace(/\s+/g, " ").trim();
+        if (!name) return;
+        if (p.editable) {
+          await save(p, "face_name", { face: f.id, name }, "", () => { namingFace = null; refreshDetails(); }, status);
+          return;
+        }
+        status.className = "edit-status muted";
+        status.textContent = "Sending…";
+        try {
+          await getJson("/api/answers", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ album: p.album, photo: p.id, who: `${name} (${where(naming)})` }),
+          });
+        } catch (e) {
+          status.className = "edit-status bad";
+          status.textContent = e.message;
+          return;
+        }
+        f.told = name;
+        namingFace = null;
+        refreshDetails();
+        toast("Thank you! It's been sent to whoever shared this album.");
+      };
+      form = h("div", { className: "face-form" },
+        h("label", { className: "muted" }, faces.length === 1 ? "Who is this?" : `Who is ${where(naming)}?`),
+        h("div", { className: "person-add" }, input,
+          h("button", { className: "btn small primary", type: "button", onclick: () => void give() }, p.editable ? "Save" : "Send"),
+          h("button", { className: "btn small ghost", type: "button", onclick: () => { namingFace = null; refreshDetails(); } }, "Cancel")),
+        !p.editable && h("small", { className: "muted" }, "It goes to whoever shared this album."),
+        h("datalist", { id: "face-names" }, names().filter((n) => !(p.people || []).includes(n)).map((n) => h("option", { value: n }))));
+    }
+    const unknown = faces.filter((f) => !f.name).length;
+    return h("div", { className: "faces-field" },
+      h("h3", {}, faces.length === 1 ? "Face" : "Faces",
+        unknown > 0 && canName && h("span", { className: "muted" }, ` · ${unknown === 1 ? "1 still needs a name" : `${unknown} still need names`}`)),
+      h("ul", { className: "faces", "aria-label": "Faces in this photo" }, faces.map(tile)),
+      form,
+      !p.editable && status);
   }
 
   // --- For editors: the details become a form, saved field by field. ---
@@ -1099,7 +1186,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       status.textContent = e.message;
       return false;
     }
-    applyChange(p, field, field === "place" ? JSON.stringify(value) : value);
+    applyChange(p, field, typeof value === "object" ? JSON.stringify(value) : value);
     p.pending = true;
     p.mine = true;
     status.className = "edit-status ok";
@@ -1250,6 +1337,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       text("title", "Title", p.title, false),
       text("date_text", "When", p.date, false, "Like “summer 1958”, “about 1940” or “June 3, 1952”"),
       place,
+      facesRow(p, status),
       people,
       text("description", "Story", p.story, true),
       version,
@@ -1303,7 +1391,10 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       photos = list;
       index = null;
     }
-    if (i !== index) comparing = false;
+    if (i !== index) {
+      comparing = false;
+      namingFace = null;
+    }
     index = i;
     render();
     onChange(photos[i]);

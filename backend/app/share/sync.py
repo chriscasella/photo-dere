@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .. import albums, imaging, importer, metadata, versions, xmp
+from .. import albums, facematch, imaging, importer, metadata, versions, xmp
 from ..archive import Archive
 from ..fuzzydate import DateParseError, parse as parse_date
 from ..jobs import JobContext, handler
@@ -93,10 +93,17 @@ class Sync:
 
     def edit(self, photo_id: int, email: str, changes=None, add=None, remove=None) -> None:
         bid = batch_id(email, self.sync_id)
-        changed = metadata.apply_edit(self.conn, [photo_id], changes, add, remove, batch_id=bid)
+        self._credit(email, metadata.apply_edit(self.conn, [photo_id], changes, add, remove, batch_id=bid))
+
+    def name_face(self, face_id: int, name: str, email: str) -> None:
+        """Say who a face is, the way naming it in the app does (the person goes
+        on the photo too), credited to the editor."""
+        self._credit(email, facematch.name_faces_in(self.conn, [face_id], name, batch_id=batch_id(email, self.sync_id)))
+
+    def _credit(self, email: str, changed: list[int]) -> None:
         if changed:
             self.conn.execute("INSERT OR IGNORE INTO history_authors (batch_id, email, name) VALUES (?, ?, ?)",
-                              (bid, email, self.name_of(email)))
+                              (batch_id(email, self.sync_id), email, self.name_of(email)))
             self.changed_photos.update(changed)
 
     def conflict(self, r: dict[str, Any], photo_id: int, album_id: int | None, web: str, base: str, desktop: str,
@@ -188,6 +195,20 @@ class Sync:
 
         elif field == "people_remove":
             self.edit(photo_id, email, remove={"people": [value]})
+
+        elif field == "face_name":
+            web = json.loads(value)
+            name = " ".join(_cut(web.get("name"), 120).split())
+            face = self.conn.execute(
+                "SELECT f.id, f.person_id, pe.name FROM face_tags f LEFT JOIN persons pe ON pe.id = f.person_id "
+                "WHERE f.id = ? AND f.photo_id = ?", (int(web.get("face")), photo_id)).fetchone()
+            if face is None or not name:
+                raise ValueError("that face isn't in the photo any more")
+            if face["person_id"] is None:
+                self.name_face(face["id"], name, email)
+            elif face["name"].casefold() != name.casefold():
+                # Someone said who it is in the meantime: ask which is right.
+                return self.conflict(r, photo_id, album_id, value, "", face["name"])
 
         elif field == "remove_from_album":
             if albums.remove_photos(self.conn, album_id, [photo_id]):
@@ -401,12 +422,14 @@ def run_sync(ctx: JobContext) -> dict:
 
 def _show(field: str, text: str) -> str:
     """A conflict's value in plain words."""
-    if field != "place" or not text:
+    if field not in ("place", "face_name") or not text:
         return text
     try:
         p = json.loads(text)
     except ValueError:
         return text
+    if field == "face_name":
+        return str(p.get("name") or "")
     parts = [p.get("name") or ""]
     if p.get("lat") is not None:
         parts.append(f"(on the map near {float(p['lat']):.2f}, {float(p['lon']):.2f})")
@@ -426,7 +449,8 @@ def list_conflicts(conn: sqlite3.Connection, include_done: bool = False) -> list
             "status": r["status"],
             "reason": r["reason"],
             "field": r["field"],
-            "label": metadata.FIELD_LABELS.get("location" if r["field"] == "place" else r["field"], r["field"]),
+            "label": "name of a face" if r["field"] == "face_name"
+            else metadata.FIELD_LABELS.get("location" if r["field"] == "place" else r["field"], r["field"]),
             "web": _show(r["field"], r["web_value"]),
             "archive": _show(r["field"], r["desktop_value"]),
             "from": r["name"] or r["email"],
@@ -471,6 +495,20 @@ def resolve_conflict(conn: sqlite3.Connection, conflict_id: int, use_web: bool) 
             if web.get("lat") is not None:
                 changes["place"] = {"lat": web["lat"], "lon": web["lon"], "precision": web.get("precision") or "town"}
             s.edit(r["photo_id"], r["email"], changes)
+        elif field == "face_name":
+            web = json.loads(value)
+            face = conn.execute("SELECT id, person_id FROM face_tags WHERE id = ? AND photo_id = ?",
+                                (int(web.get("face")), r["photo_id"])).fetchone()
+            if face is None:
+                raise ConflictError("That face isn't in the photo any more.")
+            if face["person_id"] is not None:
+                # Un-name it first, so the old name comes off the photo unless another face is them.
+                old = conn.execute("SELECT name FROM persons WHERE id = ?", (face["person_id"],)).fetchone()
+                conn.execute("UPDATE face_tags SET person_id = NULL, confirmed = 0 WHERE id = ?", (face["id"],))
+                if old and not conn.execute("SELECT 1 FROM face_tags WHERE photo_id = ? AND person_id = ?",
+                                            (r["photo_id"], face["person_id"])).fetchone():
+                    s.edit(r["photo_id"], r["email"], remove={"people": [old[0]]})
+            s.name_face(face["id"], _cut(web.get("name"), 120), r["email"])
         changed = sorted(s.changed_photos)
     conn.execute("UPDATE web_conflicts SET status = ? WHERE id = ?", ("used_web" if use_web else "kept_archive", conflict_id))
     return changed

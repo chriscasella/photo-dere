@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .. import albums, imaging, importer, metadata, xmp
+from .. import albums, facematch, imaging, importer, metadata, versions, xmp
 from ..archive import Archive
 from ..fuzzydate import DateParseError, parse as parse_date
 from ..jobs import JobContext, handler
@@ -93,10 +93,17 @@ class Sync:
 
     def edit(self, photo_id: int, email: str, changes=None, add=None, remove=None) -> None:
         bid = batch_id(email, self.sync_id)
-        changed = metadata.apply_edit(self.conn, [photo_id], changes, add, remove, batch_id=bid)
+        self._credit(email, metadata.apply_edit(self.conn, [photo_id], changes, add, remove, batch_id=bid))
+
+    def name_face(self, face_id: int, name: str, email: str) -> None:
+        """Say who a face is, the way naming it in the app does (the person goes
+        on the photo too), credited to the editor."""
+        self._credit(email, facematch.name_faces_in(self.conn, [face_id], name, batch_id=batch_id(email, self.sync_id)))
+
+    def _credit(self, email: str, changed: list[int]) -> None:
         if changed:
             self.conn.execute("INSERT OR IGNORE INTO history_authors (batch_id, email, name) VALUES (?, ?, ?)",
-                              (bid, email, self.name_of(email)))
+                              (batch_id(email, self.sync_id), email, self.name_of(email)))
             self.changed_photos.update(changed)
 
     def conflict(self, r: dict[str, Any], photo_id: int, album_id: int | None, web: str, base: str, desktop: str,
@@ -189,6 +196,20 @@ class Sync:
         elif field == "people_remove":
             self.edit(photo_id, email, remove={"people": [value]})
 
+        elif field == "face_name":
+            web = json.loads(value)
+            name = " ".join(_cut(web.get("name"), 120).split())
+            face = self.conn.execute(
+                "SELECT f.id, f.person_id, pe.name FROM face_tags f LEFT JOIN persons pe ON pe.id = f.person_id "
+                "WHERE f.id = ? AND f.photo_id = ?", (int(web.get("face")), photo_id)).fetchone()
+            if face is None or not name:
+                raise ValueError("that face isn't in the photo any more")
+            if face["person_id"] is None:
+                self.name_face(face["id"], name, email)
+            elif face["name"].casefold() != name.casefold():
+                # Someone said who it is in the meantime: ask which is right.
+                return self.conflict(r, photo_id, album_id, value, "", face["name"])
+
         elif field == "remove_from_album":
             if albums.remove_photos(self.conn, album_id, [photo_id]):
                 self.changed_albums.add(album_id)
@@ -209,21 +230,47 @@ def _file_name(name: Any, mime: Any) -> str:
     return (stem[:120] or "photo") + ext
 
 
+def add_version(archive: Archive, uid: str, path: Path, photo_uuid: str, kind: str, model: str, who: str) -> int | None:
+    """Keep an uploaded picture as a new version of a photo, and show it (the
+    original scan stays, and can be shown again). Returns the photo's id, or
+    None when the photo is gone. Raises UnreadableImageError."""
+    with archive.db() as conn:
+        photo = conn.execute("SELECT * FROM photos WHERE uuid = ?", (photo_uuid,)).fetchone()
+        if photo is None:
+            return None
+        if conn.execute("SELECT 1 FROM derivatives WHERE photo_id = ? AND json_extract(parameters_json, '$.web_upload') = ?",
+                        (photo["id"], uid)).fetchone():
+            return int(photo["id"])  # saved by a sync that was cut short
+    if kind not in versions.OPERATION_LABELS:
+        kind = "edit"
+    img, _ = imaging.load_rgb(path)
+    versions.save_derivative(
+        archive, photo, versions.ORIGINAL, img, kind, {"web_upload": uid, "from": who},
+        # Restoring and coloring are a computer's guess, whichever program did it.
+        model_name=model or ("Another program" if kind != "edit" else None),
+        label=f"{versions.OPERATION_LABELS[kind]} by {who}",
+    )
+    return int(photo["id"])
+
+
 def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits: list[dict[str, Any]]
-                    ) -> tuple[list[str], int, int]:
-    """Download photos editors uploaded and import them into their albums.
-    Returns (upload ids to clear from the website, photos added, problems)."""
+                    ) -> tuple[list[str], int, int, int]:
+    """Download photos editors uploaded and import them into their albums, or
+    keep them as new versions of photos already there. Returns (upload ids to
+    clear from the website, photos added, versions added, problems)."""
     bucket = service.uploads_bucket(cfg) or cfg.get("r2_bucket")
     if not bucket:
-        return [], 0, 0
+        return [], 0, 0, 0
     archive: Archive = ctx.archive
     account, db = cfg["account_id"], cfg["d1_id"]
-    rows = cf.query(account, db, f"SELECT * FROM uploads ORDER BY created_at, id LIMIT {UPLOAD_BATCH}")
+    rows = cf.query(account, db,
+                    "SELECT u.*, v.photo AS version_of, v.kind AS version_kind, v.model AS version_model FROM uploads u "
+                    f"LEFT JOIN upload_versions v ON v.id = u.id ORDER BY u.created_at, u.id LIMIT {UPLOAD_BATCH}")
     taken_out = {str(e.get("photo")) for e in edits if e.get("field") == "remove_from_album"}
     with archive.db() as conn:
         slugs = {r["slug"]: r["album_id"] for r in conn.execute("SELECT slug, album_id FROM album_publish")}
     done: list[str] = []
-    added = problems = 0
+    added = new_versions = problems = 0
 
     def remember(uid: str, photo_id: int | None, album_id: int | None, email: str) -> None:
         with archive.db() as conn:
@@ -252,13 +299,24 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             photo_id = None
+            is_version = bool(u.get("version_of"))
             try:
-                importer.import_file(archive, path)
-                sha = imaging.sha256_file(path)
-                with archive.db() as conn:
-                    row = conn.execute("SELECT id FROM photos WHERE sha256 = ?", (sha,)).fetchone()
-                photo_id = row[0] if row else None
-            except importer.ImportFileError as e:
+                if is_version:
+                    with archive.db() as conn:
+                        named = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
+                                             (email,)).fetchone()
+                    photo_id = add_version(archive, uid, path, _cut(u["version_of"], 64).lower(), _cut(u.get("version_kind"), 20),
+                                           _cut(u.get("version_model"), 100), named[0] if named else email)
+                    if photo_id is None:  # the photo has gone from the archive since
+                        remember(uid, None, album_id, email)
+                        continue
+                else:
+                    importer.import_file(archive, path)
+                    sha = imaging.sha256_file(path)
+                    with archive.db() as conn:
+                        row = conn.execute("SELECT id FROM photos WHERE sha256 = ?", (sha,)).fetchone()
+                    photo_id = row[0] if row else None
+            except (importer.ImportFileError, imaging.UnreadableImageError) as e:
                 log.warning("Couldn't import a photo uploaded on the website (%s): %s", uid, e)
             with archive.db() as conn:
                 if photo_id is None:
@@ -271,6 +329,8 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
                         (uid, album_id, _cut(u.get("filename"), 200), email, name[0] if name else "",
                          _cut(u.get("created_at")) or service.now_iso()),
                     )
+                elif is_version:
+                    new_versions += 1
                 else:
                     who = conn.execute("SELECT name FROM album_people WHERE email = ? AND name != '' LIMIT 1",
                                        (email,)).fetchone()
@@ -279,10 +339,10 @@ def collect_uploads(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, edits:
                                  (f"Family website (added by {who[0] if who else email})", photo_id, str(path.parent)))
                     albums.add_photos(conn, album_id, [photo_id])
                     added += 1
-            if photo_id is not None:
+            if photo_id is not None and not is_version:
                 xmp.write_sidecars(archive, [photo_id])
             remember(uid, photo_id, album_id, email)
-    return done, added, problems
+    return done, added, new_versions, problems
 
 
 def clear_uploads(cf: Cloudflare, cfg: dict[str, Any], ids: list[str]) -> None:
@@ -294,7 +354,9 @@ def clear_uploads(cf: Cloudflare, cfg: dict[str, Any], ids: list[str]) -> None:
                 cf.r2_delete(account, bucket, f"u/{uid}/{key}")
     for i in range(0, len(ids), 50):
         chunk = ids[i:i + 50]
-        cf.query(account, db, f"DELETE FROM uploads WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+        # The upload first: if this is cut short, a version must never be left looking like a new photo.
+        for table in ("uploads", "upload_versions"):
+            cf.query(account, db, f"DELETE FROM {table} WHERE id IN ({','.join('?' * len(chunk))})", chunk)
 
 
 def clear(cf: Cloudflare, cfg: dict[str, Any], ids: list[int]) -> None:
@@ -307,10 +369,10 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
     archive: Archive = ctx.archive
     ctx.progress(0.02, "Checking the family website for changes…", force=True)
     rows = pull(cf, cfg)
-    uploads, added, problems = collect_uploads(ctx, cfg, cf, rows)
+    uploads, added, new_versions, problems = collect_uploads(ctx, cfg, cf, rows)
     if not rows and not uploads:
         service.save_config(archive, {**cfg, "synced_at": service.now_iso()})
-        return {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+        return {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
 
     ctx.progress(0.1, f"Adding {len(rows):,} {'change' if len(rows) == 1 else 'changes'} from the family website…", force=True)
     sync_id = secrets.token_hex(4)
@@ -331,7 +393,7 @@ def sync(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare) -> dict[str, Any]
         clear(cf, cfg, s.done)
         clear_uploads(cf, cfg, uploads)
     service.save_config(archive, {**(service.config(archive) or cfg), "synced_at": service.now_iso()})
-    return {"applied": s.applied, "conflicts": s.conflicts + problems, "added": added, "published": published,
+    return {"applied": s.applied, "conflicts": s.conflicts + problems, "added": added, "versions": new_versions, "published": published,
             "more": (len(rows) >= BATCH and bool(s.done)) or len(uploads) >= UPLOAD_BATCH}
 
 
@@ -343,12 +405,13 @@ def run_sync(ctx: JobContext) -> dict:
     cf = service.client()
     if service.ensure_d1_schema(cf, cfg):
         service.save_config(ctx.archive, cfg)
-    total = {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+    total = {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
     while True:
         result = sync(ctx, service.config(ctx.archive) or cfg, cf)
         total["applied"] += result["applied"]
         total["conflicts"] += result["conflicts"]
         total["added"] += result["added"]
+        total["versions"] += result["versions"]
         total["published"] |= result["published"]
         if not result.get("more"):
             return total
@@ -359,12 +422,14 @@ def run_sync(ctx: JobContext) -> dict:
 
 def _show(field: str, text: str) -> str:
     """A conflict's value in plain words."""
-    if field != "place" or not text:
+    if field not in ("place", "face_name") or not text:
         return text
     try:
         p = json.loads(text)
     except ValueError:
         return text
+    if field == "face_name":
+        return str(p.get("name") or "")
     parts = [p.get("name") or ""]
     if p.get("lat") is not None:
         parts.append(f"(on the map near {float(p['lat']):.2f}, {float(p['lon']):.2f})")
@@ -384,7 +449,8 @@ def list_conflicts(conn: sqlite3.Connection, include_done: bool = False) -> list
             "status": r["status"],
             "reason": r["reason"],
             "field": r["field"],
-            "label": metadata.FIELD_LABELS.get("location" if r["field"] == "place" else r["field"], r["field"]),
+            "label": "name of a face" if r["field"] == "face_name"
+            else metadata.FIELD_LABELS.get("location" if r["field"] == "place" else r["field"], r["field"]),
             "web": _show(r["field"], r["web_value"]),
             "archive": _show(r["field"], r["desktop_value"]),
             "from": r["name"] or r["email"],
@@ -429,6 +495,20 @@ def resolve_conflict(conn: sqlite3.Connection, conflict_id: int, use_web: bool) 
             if web.get("lat") is not None:
                 changes["place"] = {"lat": web["lat"], "lon": web["lon"], "precision": web.get("precision") or "town"}
             s.edit(r["photo_id"], r["email"], changes)
+        elif field == "face_name":
+            web = json.loads(value)
+            face = conn.execute("SELECT id, person_id FROM face_tags WHERE id = ? AND photo_id = ?",
+                                (int(web.get("face")), r["photo_id"])).fetchone()
+            if face is None:
+                raise ConflictError("That face isn't in the photo any more.")
+            if face["person_id"] is not None:
+                # Un-name it first, so the old name comes off the photo unless another face is them.
+                old = conn.execute("SELECT name FROM persons WHERE id = ?", (face["person_id"],)).fetchone()
+                conn.execute("UPDATE face_tags SET person_id = NULL, confirmed = 0 WHERE id = ?", (face["id"],))
+                if old and not conn.execute("SELECT 1 FROM face_tags WHERE photo_id = ? AND person_id = ?",
+                                            (r["photo_id"], face["person_id"])).fetchone():
+                    s.edit(r["photo_id"], r["email"], remove={"people": [old[0]]})
+            s.name_face(face["id"], _cut(web.get("name"), 120), r["email"])
         changed = sorted(s.changed_photos)
     conn.execute("UPDATE web_conflicts SET status = ? WHERE id = ?", ("used_web" if use_web else "kept_archive", conflict_id))
     return changed

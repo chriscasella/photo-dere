@@ -17,7 +17,8 @@ const LAKE = {
   title: "Family Photos",
   album: { slug: "lake", name: "Lake house", description: "" },
   photos: [
-    { id: PHOTO, title: "Dock", date: "1958", year: 1958, place: "Lake George", people: ["Joe"], story: "", lat: 43.42, lon: -73.71 },
+    { id: PHOTO, title: "Dock", date: "1958", year: 1958, place: "Lake George", people: ["Joe"], story: "", lat: 43.42, lon: -73.71,
+      faces: [{ id: 11, src: "/s/aaa/f/1.webp", name: null }, { id: 12, src: "/s/aaa/f/2.webp", name: "Joe" }] },
     { id: PHOTO2, title: "Boat", date: "", year: null, place: "", people: [], story: "", lat: null, lon: null },
   ],
 };
@@ -216,6 +217,31 @@ test("everyone sees editors' changes straight away, in the order they were made"
   }
 });
 
+test("a face with no name can be named, and everyone sees it straight away", async () => {
+  const e = env();
+  const bad = async (body, status = 400) =>
+    assert.equal((await edit(e, "amy@example.com", body)).status, status, JSON.stringify(body));
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 11, name: "  " } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: "11", name: "Rose" } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 11, name: "x".repeat(121) } });
+  await bad({ photo: PHOTO, field: "face_name", value: { face: 99, name: "Rose" } }, 404);
+  await bad({ photo: PHOTO2, field: "face_name", value: { face: 11, name: "Rose" } }, 404);
+  assert.equal(e.DB.table("edits").length, 0);
+
+  assert.equal((await edit(e, "amy@example.com", { photo: PHOTO, field: "face_name", value: { face: 11, name: "Aunt  Rose" } })).status, 200);
+  assert.deepEqual(JSON.parse(e.DB.table("edits")[0].value), { face: 11, name: "Aunt Rose" });
+  // A name for a face someone already named waits for the archive to decide.
+  assert.equal((await edit(e, "amy@example.com", { photo: PHOTO, field: "face_name", value: { face: 12, name: "Bob" } })).status, 200);
+  let p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === PHOTO);
+  assert.deepEqual(p.faces.map((f) => f.name), ["Aunt Rose", "Joe"]);
+  assert.deepEqual(p.people, ["Joe", "Aunt Rose"]);
+
+  // Taking someone off the photo un-names their face, as in the app.
+  await edit(e, "amy@example.com", { photo: PHOTO, field: "people_remove", value: "joe" });
+  p = (await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === PHOTO);
+  assert.deepEqual(p.faces.map((f) => f.name), ["Aunt Rose", null]);
+});
+
 test("a place picked on the map is shown only roughly", async () => {
   const e = env();
   const r = await edit(e, "amy@example.com", { photo: PHOTO2, field: "place", value: { name: "The cabin", lat: 43.123456789, lon: -73.987654321, precision: "exact" },
@@ -316,6 +342,44 @@ test("editors upload photos; the original is kept, never shown", async () => {
   assert.equal((await edit(e, "amy@example.com", { photo: id, field: "title", value: "Grandpa's boat" })).status, 200);
   assert.equal((await albumJson(e, "ruth@example.com")).photos.find((x) => x.id === id).title, "Grandpa's boat");
   assert.equal((await edit(e, "amy@example.com", { photo: `u${"0".repeat(24)}`, field: "title", value: "x" })).status, 404);
+});
+
+test("editors send a restored or colorized version of a photo", async () => {
+  const e = env();
+  const send = (email, headers = {}) => upload(e, email, { headers: { "X-Version-Of": PHOTO, "X-Version-Kind": "colorize", ...headers } });
+  const photo = async (email = "ruth@example.com") => (await albumJson(e, email)).photos.find((x) => x.id === PHOTO);
+  const before = await photo();
+  const count = (await albumJson(e, "ruth@example.com")).photos.length;
+  assert.equal((await send("ruth@example.com")).status, 403, "a viewer can't");
+  assert.equal((await send("amy@example.com", { "X-Version-Of": "0".repeat(32) })).status, 404, "not a photo in this album");
+  assert.equal((await send("amy@example.com", { "X-Version-Kind": "nonsense" })).status, 400);
+  assert.equal(e.BUCKET.objects.size, 0);
+
+  const r = await send("amy@example.com");
+  assert.equal(r.status, 200, await r.clone().text());
+  const { id } = await r.json();
+  assert.equal((await photo()).src, before.src, "unchanged until there's something to show");
+  for (const which of ["p", "t"]) {
+    assert.equal((await call(e, keys, `/api/albums/lake/uploads/${id}/${which}.jpg`, {
+      email: "amy@example.com", method: "PUT", raw: JPEG, headers: { "Content-Type": "image/jpeg", "X-Width": "2048", "X-Height": "1536" },
+    })).status, 200);
+  }
+  const after = await photo();
+  assert.equal(after.src, `/albums/lake/u/${id}/p.jpg`);
+  assert.equal(after.original, before.original || before.src, "before and after");
+  assert.match(after.ai, /colorized by a computer/);
+  assert.deepEqual(after.version, { id, kind: "colorize", by: "Aunt Amy", mine: false });
+  assert.equal((await photo("amy@example.com")).version.mine, true);
+  assert.equal((await albumJson(e, "ruth@example.com")).photos.length, count, "not a new photo");
+  assert.equal((await edit(e, "amy@example.com", { photo: id, field: "title", value: "x" })).status, 404, "a version has no details of its own");
+
+  const takeBack = (email) => call(e, keys, `/api/albums/lake/uploads/${id}`, { email, method: "DELETE" });
+  assert.equal((await takeBack("ruth@example.com")).status, 403);
+  assert.equal((await takeBack("amy@example.com")).status, 200);
+  assert.equal((await takeBack("amy@example.com")).status, 404);
+  assert.equal((await photo()).src, before.src);
+  assert.equal(e.BUCKET.objects.size, 0);
+  assert.deepEqual([e.DB.table("uploads"), e.DB.table("upload_versions")], [[], []]);
 });
 
 test("uploads can't fill up the storage", async () => {

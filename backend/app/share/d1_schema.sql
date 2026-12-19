@@ -18,3 +18,7 @@ CREATE INDEX IF NOT EXISTS edits_by_email ON edits (email, created_at);
 CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, album TEXT NOT NULL, email TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, has_preview INTEGER NOT NULL DEFAULT 0, w INTEGER NOT NULL DEFAULT 0, h INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS uploads_by_album ON uploads (album, created_at);
 CREATE INDEX IF NOT EXISTS uploads_by_email ON uploads (email, created_at);
+
+-- Uploads that are a new version (restored, colorized) of a photo already in
+-- the album, rather than a new photo: which photo, and how it was made.
+CREATE TABLE IF NOT EXISTS upload_versions (id TEXT PRIMARY KEY, photo TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL DEFAULT '');

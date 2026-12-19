@@ -234,6 +234,8 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     assert first["title"] == "The porch at Lake George", first["title"]
     assert first["description"].endswith("— Aunt Amy"), first["description"]
 
+    shared_with_me(page, shot)
+
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
     page.wait_for_timeout(200)
     shot("a17-albums-dark")
@@ -241,6 +243,57 @@ def tour(page: Page, data: Path, scans: Path, shots: Path) -> None:
     page.get_by_role("button", name="Shared online").click()
     page.wait_for_timeout(200)
     shot("a18-share-dark")
+
+
+def shared_with_me(page: Page, shot) -> None:
+    """Dad's album, from this computer: copy a photo, edit it here, send the version back."""
+    page.evaluate("""window.pywebview = {api: {family_sign_in: async () => (await fetch('/__fake/sign-in',
+        {method: 'POST', headers: {'X-Photo-Archive': '1'}})).json()}}""")
+    page.get_by_role("button", name="Shared with me").click()
+    dialog = page.get_by_role("dialog", name="Shared with me")
+    dialog.get_by_label("Link from the invitation").fill("https://family-photos-dad.example.workers.dev/albums/lake/")
+    shot("j01-sign-in")
+    dialog.get_by_role("button", name="Sign In…").click()
+    expect(dialog.get_by_text("Signed in as chris@example.com")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Lake house")).to_be_visible()
+    page.wait_for_timeout(300)
+    shot("j02-shared-albums")
+    dialog.get_by_role("button", name="Lake house").click()
+    dialog = page.get_by_role("dialog", name="Lake house")
+    dialog.get_by_role("button", name="The dock").click()
+    page.wait_for_timeout(300)
+    shot("j03-choose")
+    dialog.get_by_role("button", name="Copy 1 photo").click()
+    expect(dialog.get_by_text("1 photo copied into your archive.")).to_be_visible(timeout=20000)
+    expect(dialog.get_by_text("In your archive", exact=True)).to_be_visible()
+    shot("j04-copied")
+    dialog.get_by_role("button", name="Open the Album").click()
+    expect(page.locator("h1.album-title")).to_have_text("Lake house")
+
+    copy = next(p for p in call("GET", "/api/photos")["photos"] if p["title"] == "The dock")
+    job = call("POST", f"/api/photos/{copy['id']}/edits", {"base": 0, "params": {"auto_levels": True}})["job_id"]
+    for _ in range(100):
+        done = next(j for j in call("GET", "/api/jobs")["jobs"] if j["id"] == job)
+        if done["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.1)
+    assert done["status"] == "done", done
+    page.locator(".tile-open").first.click()
+    viewer = page.locator(".viewer")
+    expect(viewer.get_by_role("radio", name="Edited")).to_be_visible()
+    viewer.get_by_role("button", name="More actions").click()
+    page.get_by_role("menuitem", name="Send to a family album…").click()
+    send = page.get_by_role("dialog", name="Send to a family album")
+    expect(send.get_by_role("radio", name="As a new version of the same photo")).to_be_checked()
+    page.wait_for_timeout(300)
+    shot("j05-send")
+    send.get_by_role("button", name="Send", exact=True).click()
+    expect(send.get_by_text("Sent. Everyone the album is shared with")).to_be_visible(timeout=20000)
+    shot("j06-sent")
+    send.get_by_role("button", name="Done").click()
+    page.keyboard.press("Escape")
+    expect(viewer).to_have_count(0)
+    page.get_by_role("button", name="All albums").click()
 
 
 def main() -> int:
@@ -268,7 +321,7 @@ def main() -> int:
     try:
         wait_for_server()
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", headless=True)
+            browser = p.chromium.launch(channel=os.environ.get("UI_TOUR_BROWSER", "msedge"), headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on("pageerror", lambda e: errors.append(f"{e}\n{e.stack}"))
             page.on("response", lambda r: r.status == 404 and errors.append(f"404: {r.url}"))

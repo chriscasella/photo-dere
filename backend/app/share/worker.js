@@ -27,9 +27,10 @@ const MAX_WAITING_EDITS = 20000;
 const MAX_NAME = 120;
 const MAX_DATE = 100;
 const SPOT_DECIMALS = 2; // places are shown to about a kilometre, never to the spot
-const EDIT_FIELDS = ["title", "description", "date_text", "place", "people_add", "people_remove", "remove_from_album"];
+const EDIT_FIELDS = ["title", "description", "date_text", "place", "people_add", "people_remove", "face_name", "remove_from_album"];
 const PHOTO_ID = /^[0-9a-f-]{32,36}$/i;
 const UPLOAD_ID = /^u[0-9a-f]{24}$/;
+const VERSION_KINDS = ["restore", "colorize", "cleanup", "upscale", "edit"]; // like the app's own versions
 const UPLOADS_PER_DAY = 200; // per editor
 const MAX_UPLOAD = 100 * 1024 * 1024; // the most a Worker request can carry on the free plan
 const MAX_WAITING_BYTES = 2 * 1024 * 1024 * 1024; // keeps R2 well inside its free 10 GB between syncs
@@ -281,6 +282,15 @@ function cleanEdit(field, value) {
     if (!v) return { error: "Type a name first." };
     return v.length > MAX_NAME ? { error: "That name is too long." } : { value: v };
   }
+  if (field === "face_name") {
+    if (!value || typeof value !== "object" || !Number.isSafeInteger(value.face) || value.face < 1) {
+      return { error: "Something went wrong. Please try again." };
+    }
+    const name = typeof value.name === "string" ? clean(value.name).replace(/\s+/g, " ") : "";
+    if (!name) return { error: "Type a name first." };
+    if (name.length > MAX_NAME) return { error: "That name is too long." };
+    return { value: JSON.stringify({ face: value.face, name }), face: value.face };
+  }
   if (field === "remove_from_album") return { value: "" };
   if (field === "place") {
     if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "Something went wrong. Please try again." };
@@ -327,9 +337,16 @@ async function saveEdit(request, env, email, slug) {
   let found = false;
   if (PHOTO_ID.test(photo)) {
     const data = await publishedAlbum(request, env, album);
-    found = !!data && Array.isArray(data.photos) && data.photos.some((p) => p.id === photo);
-  } else if (UPLOAD_ID.test(photo)) {
-    found = !!(await env.DB.prepare("SELECT 1 AS x FROM uploads WHERE id = ?1 AND album = ?2").bind(photo, slug).first());
+    const p = data && Array.isArray(data.photos) ? data.photos.find((x) => x.id === photo) : null;
+    found = !!p;
+    // A face to name must be one put online with the photo.
+    if (p && field === "face_name" && !(p.faces || []).some((f) => f.id === checked.face)) {
+      return json({ error: "That face isn't in this photo any more." }, 404);
+    }
+  } else if (UPLOAD_ID.test(photo) && field !== "face_name") { // no one has looked for faces in it yet
+    found = !!(await env.DB.prepare(
+      "SELECT 1 AS x FROM uploads WHERE id = ?1 AND album = ?2 AND id NOT IN (SELECT id FROM upload_versions)",
+    ).bind(photo, slug).first());
   }
   if (!found) return json({ error: "That photo isn't in this album any more." }, 404);
 
@@ -389,6 +406,21 @@ function applyEdit(photo, edit) {
     photo.people = people;
   } else if (edit.field === "people_remove") {
     photo.people = (photo.people || []).filter((n) => n.toLowerCase() !== v.toLowerCase());
+    // Taking someone off a photo un-names their face in it, as in the app.
+    for (const f of photo.faces || []) if (f.name && f.name.toLowerCase() === v.toLowerCase()) f.name = null;
+  } else if (edit.field === "face_name") {
+    let n = {};
+    try {
+      n = JSON.parse(v);
+    } catch {
+      return;
+    }
+    const face = (photo.faces || []).find((f) => f.id === n.face);
+    if (!face || face.name || typeof n.name !== "string") return;
+    face.name = n.name;
+    const people = Array.isArray(photo.people) ? photo.people : [];
+    if (!people.some((x) => x.toLowerCase() === n.name.toLowerCase())) people.push(n.name);
+    photo.people = people;
   }
 }
 
@@ -422,6 +454,23 @@ async function saveUpload(request, env, email, slug) {
   }
   name = clean(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 200) || "photo";
 
+  // A new version of a photo that's in the album, or a new photo.
+  const version = (request.headers.get("X-Version-Of") || "").toLowerCase();
+  const kind = request.headers.get("X-Version-Kind") || "edit";
+  let model = "";
+  if (version) {
+    const data = PHOTO_ID.test(version) && (await publishedAlbum(request, env, album));
+    if (!data || !Array.isArray(data.photos) || !data.photos.some((p) => p.id === version)) {
+      return json({ error: "That photo isn't in this album any more." }, 404);
+    }
+    if (!VERSION_KINDS.includes(kind)) return json({ error: "Something went wrong. Please try again." }, 400);
+    try {
+      model = clean(decodeURIComponent(request.headers.get("X-Version-Model") || "")).slice(0, 100);
+    } catch {
+      model = "";
+    }
+  }
+
   const [{ results: mine }, { results: all }] = await env.DB.batch([
     env.DB.prepare("SELECT COUNT(*) AS n FROM uploads WHERE email = ?1 AND created_at > ?2")
       .bind(email, new Date(Date.now() - 86400_000).toISOString()),
@@ -437,10 +486,33 @@ async function saveUpload(request, env, email, slug) {
     await env.BUCKET.delete(`u/${id}/original`);
     return json({ error: "That photo is too big to add here (the most is 100 MB)." }, 413);
   }
-  await env.DB.prepare(
-    "INSERT INTO uploads (id, album, email, filename, type, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-  ).bind(id, slug, email, name, type, stored.size, new Date().toISOString()).run();
+  // Together, so the app never takes a version for a new photo.
+  await env.DB.batch([
+    ...(version ? [env.DB.prepare("INSERT INTO upload_versions (id, photo, kind, model) VALUES (?1, ?2, ?3, ?4)")
+      .bind(id, version, kind, model)] : []),
+    env.DB.prepare(
+      "INSERT INTO uploads (id, album, email, filename, type, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    ).bind(id, slug, email, name, type, stored.size, new Date().toISOString()),
+  ]);
   return json({ ok: true, id, by: editorName(album, email) });
+}
+
+/** Take back a version you sent, while it's still waiting for the app. */
+async function withdrawVersion(request, env, email, slug, id) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
+  const album = acl(env)[slug];
+  if (!mayEdit(album, email)) return json({ error: "You can't change this album." }, 403);
+  if (!env.DB || !env.BUCKET) return json({ error: "Changes can't be made on this website." }, 503);
+  const row = await env.DB.prepare(
+    "SELECT u.id FROM uploads u JOIN upload_versions v ON v.id = u.id WHERE u.id = ?1 AND u.album = ?2 AND u.email = ?3",
+  ).bind(id, slug, email).first();
+  if (!row) return json({ error: "That version has already gone into the archive, so it can't be taken back here." }, 404);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(id),
+    env.DB.prepare("DELETE FROM upload_versions WHERE id = ?1").bind(id),
+  ]);
+  await env.BUCKET.delete([`u/${id}/original`, `u/${id}/p.jpg`, `u/${id}/t.jpg`]);
+  return json({ ok: true });
 }
 
 async function savePreview(request, env, email, slug, id, which) {
@@ -490,6 +562,22 @@ function uploadedPhoto(album, slug, email, u) {
   };
 }
 
+/** Show a version an editor sent in place of the photo as it was put online. */
+function applyVersion(album, slug, photo, u, email) {
+  if (!(u.has_preview & 1)) return; // its web copy hasn't arrived
+  const base = `/albums/${slug}/u/${u.id}`;
+  if (!photo.original) {
+    Object.assign(photo, { original: photo.src, ow: photo.w, oh: photo.h, originalLabel: "Before" });
+  }
+  Object.assign(photo, {
+    src: `${base}/p.jpg`, thumb: u.has_preview & 2 ? `${base}/t.jpg` : `${base}/p.jpg`, w: u.w || photo.w, h: u.h || photo.h,
+  });
+  const made = { restore: "restored", colorize: "colorized", cleanup: "cleaned up", upscale: "enlarged" }[u.kind] || (u.model && "changed");
+  photo.ai = made ? `This version was ${made} by a computer. Its colors and details are the computer's guess, not the original photograph.` : null;
+  photo.version = { id: u.id, kind: u.kind, by: editorName(album, u.email), mine: u.email === email };
+  photo.pending = true;
+}
+
 /** The album with everything editors changed since it was put online, for this visitor. */
 async function albumWithEdits(request, env, email, slug, album) {
   const data = await publishedAlbum(request, env, album);
@@ -504,9 +592,14 @@ async function albumWithEdits(request, env, email, slug, album) {
   try {
     if (env.BUCKET) {
       const uploads = (await env.DB.prepare(
-        "SELECT id, email, has_preview, w, h FROM uploads WHERE album = ?1 ORDER BY created_at, id LIMIT 2000",
+        "SELECT u.id, u.email, u.has_preview, u.w, u.h, v.photo, v.kind, v.model FROM uploads u " +
+        "LEFT JOIN upload_versions v ON v.id = u.id WHERE u.album = ?1 ORDER BY u.created_at, u.id LIMIT 2000",
       ).bind(slug).all()).results || [];
-      for (const u of uploads) data.photos.push(uploadedPhoto(album, slug, email, u));
+      const online = new Map(data.photos.map((p) => [p.id, p]));
+      for (const u of uploads) {
+        if (!u.photo) data.photos.push(uploadedPhoto(album, slug, email, u));
+        else if (online.has(u.photo)) applyVersion(album, slug, online.get(u.photo), u, email);
+      }
     }
     edits = (await env.DB.prepare(
       "SELECT id, photo, field, value, email, created_at FROM edits WHERE album = ?1 ORDER BY id LIMIT 5000",
@@ -555,10 +648,11 @@ export default {
       if (edit[2] && request.method === "DELETE") return withdrawEdit(request, env, email, edit[1], edit[2]);
       return json({ error: "Not allowed." }, 405);
     }
-    const up = path.match(/^\/api\/albums\/([a-z0-9-]{1,60})\/uploads(?:\/(u[0-9a-f]{24})\/(p|t)\.jpg)?$/);
+    const up = path.match(/^\/api\/albums\/([a-z0-9-]{1,60})\/uploads(?:\/(u[0-9a-f]{24})(?:\/(p|t)\.jpg)?)?$/);
     if (up) {
       if (!up[2] && request.method === "POST") return saveUpload(request, env, email, up[1]);
-      if (up[2] && request.method === "PUT") return savePreview(request, env, email, up[1], up[2], up[3]);
+      if (up[2] && !up[3] && request.method === "DELETE") return withdrawVersion(request, env, email, up[1], up[2]);
+      if (up[3] && request.method === "PUT") return savePreview(request, env, email, up[1], up[2], up[3]);
       return json({ error: "Not allowed." }, 405);
     }
     if (path.startsWith("/api/")) return json({ error: "Not found." }, 404);

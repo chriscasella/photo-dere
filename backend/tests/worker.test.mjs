@@ -318,6 +318,44 @@ test("editors upload photos; the original is kept, never shown", async () => {
   assert.equal((await edit(e, "amy@example.com", { photo: `u${"0".repeat(24)}`, field: "title", value: "x" })).status, 404);
 });
 
+test("editors send a restored or colorized version of a photo", async () => {
+  const e = env();
+  const send = (email, headers = {}) => upload(e, email, { headers: { "X-Version-Of": PHOTO, "X-Version-Kind": "colorize", ...headers } });
+  const photo = async (email = "ruth@example.com") => (await albumJson(e, email)).photos.find((x) => x.id === PHOTO);
+  const before = await photo();
+  const count = (await albumJson(e, "ruth@example.com")).photos.length;
+  assert.equal((await send("ruth@example.com")).status, 403, "a viewer can't");
+  assert.equal((await send("amy@example.com", { "X-Version-Of": "0".repeat(32) })).status, 404, "not a photo in this album");
+  assert.equal((await send("amy@example.com", { "X-Version-Kind": "nonsense" })).status, 400);
+  assert.equal(e.BUCKET.objects.size, 0);
+
+  const r = await send("amy@example.com");
+  assert.equal(r.status, 200, await r.clone().text());
+  const { id } = await r.json();
+  assert.equal((await photo()).src, before.src, "unchanged until there's something to show");
+  for (const which of ["p", "t"]) {
+    assert.equal((await call(e, keys, `/api/albums/lake/uploads/${id}/${which}.jpg`, {
+      email: "amy@example.com", method: "PUT", raw: JPEG, headers: { "Content-Type": "image/jpeg", "X-Width": "2048", "X-Height": "1536" },
+    })).status, 200);
+  }
+  const after = await photo();
+  assert.equal(after.src, `/albums/lake/u/${id}/p.jpg`);
+  assert.equal(after.original, before.original || before.src, "before and after");
+  assert.match(after.ai, /colorized by a computer/);
+  assert.deepEqual(after.version, { id, kind: "colorize", by: "Aunt Amy", mine: false });
+  assert.equal((await photo("amy@example.com")).version.mine, true);
+  assert.equal((await albumJson(e, "ruth@example.com")).photos.length, count, "not a new photo");
+  assert.equal((await edit(e, "amy@example.com", { photo: id, field: "title", value: "x" })).status, 404, "a version has no details of its own");
+
+  const takeBack = (email) => call(e, keys, `/api/albums/lake/uploads/${id}`, { email, method: "DELETE" });
+  assert.equal((await takeBack("ruth@example.com")).status, 403);
+  assert.equal((await takeBack("amy@example.com")).status, 200);
+  assert.equal((await takeBack("amy@example.com")).status, 404);
+  assert.equal((await photo()).src, before.src);
+  assert.equal(e.BUCKET.objects.size, 0);
+  assert.deepEqual([e.DB.table("uploads"), e.DB.table("upload_versions")], [[], []]);
+});
+
 test("uploads can't fill up the storage", async () => {
   const e = env();
   const now = new Date().toISOString();

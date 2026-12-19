@@ -101,6 +101,49 @@ class NativeApi:
         )
         return result[0] if result else None
 
+    def family_sign_in(self, address):
+        return family_sign_in(str(address))
+
+
+def family_sign_in(address: str, timeout: float = 900) -> dict:
+    """Open the family website in a window of its own, let the person sign in
+    with the code from their email, and keep that sign-in for the app."""
+    from urllib.parse import urlsplit
+
+    from app.share import joined
+
+    window = None
+    try:
+        host = joined.clean_host(address)
+        window = webview.create_window("Sign in to the family website", f"https://{host}/", width=560, height=720)
+        deadline = time.monotonic() + timeout
+        tried: set[str] = set()
+        while time.monotonic() < deadline:
+            time.sleep(0.7)
+            if window.events.closed.is_set():
+                return {"ok": False, "error": None}  # changed their mind
+            if not window.events.loaded.is_set():
+                continue
+            # Cloudflare's own sign-in page keeps a cookie with the same name: only the website's counts.
+            if (urlsplit(window.get_current_url() or "").hostname or "").lower() != host:
+                continue
+            for jar in window.get_cookies() or []:
+                morsel = jar.get("CF_Authorization")
+                if morsel is None or morsel.value in tried or morsel["domain"].lstrip(".").lower() != host:
+                    continue
+                tried.add(morsel.value)
+                site = joined.sign_in(host, morsel.value)
+                return {"ok": True, "site": site}
+        return {"ok": False, "error": "Signing in took too long. Please try again."}
+    except joined.FamilySiteError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception:  # noqa: BLE001
+        log.exception("Couldn't sign in to the family website")
+        return {"ok": False, "error": "The sign-in window didn't work. Please try again."}
+    finally:
+        if window is not None and not window.events.closed.is_set():
+            window.destroy()
+
 
 def main() -> int:
     setup_logging()

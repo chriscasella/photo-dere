@@ -21,7 +21,7 @@ from .ai import colorize, runtime as ai_runtime  # noqa: F401  (registers the co
 from .ai import generative, gpu as ai_gpu, packs as ai_packs  # noqa: F401  (registers the ai_edit job)
 from . import backup, export  # noqa: F401  (register backup/verify/export jobs)
 from . import albums, config, facematch, placematch, places, trash
-from .share import cloudflare as share_cf, secret_store, service as share, sync as share_sync  # noqa: F401  (registers share jobs)
+from .share import cloudflare as share_cf, joined as share_joined, secret_store, service as share, sync as share_sync  # noqa: F401  (registers share jobs)
 from .share.site import SiteError, estimate as share_estimate
 from .archive import Archive, ArchiveError, is_archive, open_or_create
 from .fuzzydate import DateParseError, describe_text
@@ -922,6 +922,100 @@ def share_resolve_conflict(conflict_id: int, req: ConflictChoice):
     cfg = share.config(archive)
     job_id = _share_publish(archive) if changed and cfg and cfg.get("app_id") and secret_store.load() else None
     return {"ok": True, "job_id": job_id}
+
+
+# --- Albums on someone else's family website ---------------------------------------------
+
+
+def _family_call(fn, *args):
+    try:
+        return fn(*args)
+    except share_joined.NeedsSignIn as e:
+        raise HTTPException(401, str(e))
+    except share_joined.FamilySiteError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/family")
+def family_sites():
+    return {"sites": share_joined.sites()}
+
+
+@app.delete("/api/family/{host}")
+def family_forget(host: str):
+    share_joined.forget(host)
+    return {"sites": share_joined.sites()}
+
+
+@app.get("/api/family/{host}/albums")
+def family_albums(host: str):
+    return {"albums": _family_call(share_joined.list_albums, host)}
+
+
+@app.get("/api/family/{host}/albums/{slug}")
+def family_album(host: str, slug: str):
+    return _family_call(share_joined.show_album, require_archive(), host, slug)
+
+
+@app.get("/api/family/{host}/picture")
+def family_picture(host: str, path: str):
+    mime, data = _family_call(share_joined.picture, host, path)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
+
+class FamilyCopy(BaseModel):
+    photos: list[str]
+
+
+@app.post("/api/family/{host}/albums/{slug}/copy")
+def family_copy(host: str, slug: str, req: FamilyCopy):
+    """Copy photos from a shared album into this archive (a job)."""
+    if not req.photos:
+        raise HTTPException(400, "Choose some photos first.")
+    job_id = jobs.enqueue(require_archive(), "joined_copy", {"host": host, "slug": slug, "photos": req.photos[:5000]})
+    state.runner.wake()
+    return {"job_id": job_id}
+
+
+@app.get("/api/photos/{photo_id}/family")
+def photo_family_link(photo_id: int):
+    """Which photo on a family website this one was copied from, if any."""
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    with archive.db() as conn:
+        return {"link": share_joined.link_of(conn, photo_id)}
+
+
+class FamilySend(BaseModel):
+    host: str
+    slug: str
+    version_id: int = 0
+    as_version: bool = False  # a new version of the photo it was copied from, instead of a new photo
+
+
+@app.post("/api/photos/{photo_id}/family")
+def photo_send_to_family(photo_id: int, req: FamilySend):
+    archive = require_archive()
+    _photo_row(archive, photo_id)
+    if not share_joined.SLUG.fullmatch(req.slug):
+        raise HTTPException(400, "Choose an album first.")
+    version_of = None
+    with archive.db() as conn:
+        if req.version_id:
+            try:
+                versions.get_derivative(conn, photo_id, req.version_id)
+            except versions.VersionNotFound:
+                raise HTTPException(404, "That version of the photo doesn't exist.")
+        if req.as_version:
+            link = share_joined.link_of(conn, photo_id)
+            if not link or link["host"] != req.host:
+                raise HTTPException(400, "This photo wasn't copied from that family website, so it can only be sent as a new photo.")
+            version_of, req.slug = link["photo"], link["slug"]
+    job_id = jobs.enqueue(archive, "joined_send", {
+        "photo_id": photo_id, "version_id": req.version_id, "host": req.host, "slug": req.slug, "version_of": version_of,
+    }, photo_id=photo_id)
+    state.runner.wake()
+    return {"job_id": job_id}
 
 
 class AnswerStatus(BaseModel):

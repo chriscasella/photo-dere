@@ -16,6 +16,7 @@ const RUNNING_LABEL: Record<string, string> = {
   share_setup: "Setting up the family website",
   share_publish: "Updating the family website",
   share_remove: "Taking the family website down",
+  share_sync: "Bringing in changes from the family website",
 };
 
 const ICON: Record<string, LucideIcon> = {
@@ -29,10 +30,16 @@ const ICON: Record<string, LucideIcon> = {
   share_setup: Globe,
   share_publish: Globe,
   share_remove: Globe,
+  share_sync: Globe,
 };
 
+/** A sync that found nothing on the website (it runs every few minutes). */
+const emptySync = (job: Job) =>
+  job.type === "share_sync" && job.status === "done" && !job.result?.applied && !job.result?.added && !job.result?.conflicts;
+
 /** Housekeeping the app starts by itself: listed, but never counted as new or announced. */
-export const isQuiet = (job: Job) => ["rebuild_cache", "find_faces", "look_at_places"].includes(job.type) && job.status !== "failed";
+export const isQuiet = (job: Job) =>
+  (["rebuild_cache", "find_faces", "look_at_places"].includes(job.type) && job.status !== "failed") || emptySync(job);
 
 export type Tone = "ok" | "warn" | "bad";
 
@@ -128,6 +135,16 @@ export function describe(job: Job): { text: string; tone: Tone } {
     case "share_remove":
       return outcome("The family website was taken down.", "Taking the website down was stopped.",
         "Taking the family website down didn't work");
+    case "share_sync": {
+      if (s !== "done") return outcome("", "Bringing in website changes was stopped.", "Bringing in changes from the website didn't work");
+      const parts = [];
+      if (r?.applied) parts.push(plural(r.applied, "change", "changes"));
+      if (r?.added) parts.push(plural(r.added, "new photo", "new photos"));
+      const text = parts.length ? `From the family website: ${parts.join(" and ")}.` : "Nothing new on the family website.";
+      return r?.conflicts
+        ? { text: `${text} ${plural(r.conflicts, "change needs", "changes need")} a choice: see Albums, Changes from the website.`, tone: "warn" }
+        : { text, tone: "ok" };
+    }
     case "rebuild_cache":
       return s === "failed"
         ? { text: "Some photos couldn't be prepared for viewing.", tone: "warn" }

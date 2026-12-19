@@ -8,18 +8,34 @@
 // name per album that only people the album is shared with are ever told.
 //
 // Settings (from the Family Photo Archive app when it publishes):
-//   ACL          JSON: { slug: { secret, name, count, cover, emails[] } }; written into
-//                this file as DEPLOYED_ACL (settings are limited to 5 KB each)
+//   ACL          JSON: { slug: { secret, name, count, cover, emails[], editors[], names{} } };
+//                written into this file as DEPLOYED_ACL (settings are limited to 5 KB each).
+//                editors may also change the album here; names are editors' names.
 //   SITE_TITLE   shown at the top of every page
 //   TEAM_DOMAIN  <team>.cloudflareaccess.com, where Access's signing keys are
 //   ACCESS_AUD   this site's Access application tag
-//   DB           D1 database for answers from family (optional)
+//   DB           D1 database for answers and editors' changes from family (optional)
+//   BUCKET       R2 storage for photos editors upload, until the app collects them (optional)
 //   ASSETS       the uploaded files
 
 const MAX_FIELD = 2000;
 const MAX_BODY = 16 * 1024;
 const ANSWERS_PER_DAY = 200;
 const MAX_WAITING = 5000; // answers not yet fetched by the app, all together
+const EDITS_PER_DAY = 500; // per editor
+const MAX_WAITING_EDITS = 20000;
+const MAX_NAME = 120;
+const MAX_DATE = 100;
+const SPOT_DECIMALS = 2; // places are shown to about a kilometre, never to the spot
+const EDIT_FIELDS = ["title", "description", "date_text", "place", "people_add", "people_remove", "remove_from_album"];
+const PHOTO_ID = /^[0-9a-f-]{32,36}$/i;
+const UPLOAD_ID = /^u[0-9a-f]{24}$/;
+const UPLOADS_PER_DAY = 200; // per editor
+const MAX_UPLOAD = 100 * 1024 * 1024; // the most a Worker request can carry on the free plan
+const MAX_WAITING_BYTES = 2 * 1024 * 1024 * 1024; // keeps R2 well inside its free 10 GB between syncs
+const MAX_PREVIEW = 8 * 1024 * 1024;
+// What the family archive can read (app/imaging.py SUPPORTED_EXTENSIONS).
+const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/tiff", "image/webp", "image/bmp"];
 const CERT_TTL_MS = 60 * 60 * 1000;
 const DEPLOYED_ACL = null; // filled in when the app publishes
 
@@ -89,6 +105,10 @@ function acl(env) {
 
 function mayView(album, email) {
   return !!album && !!email && Array.isArray(album.emails) && album.emails.includes(email);
+}
+
+function mayEdit(album, email) {
+  return mayView(album, email) && Array.isArray(album.editors) && album.editors.includes(email);
 }
 
 // --- Checking the Access sign-in token (RS256 JWT) ----------------------------------
@@ -171,21 +191,33 @@ function clean(value) {
   return typeof value === "string" ? value.replace(/\u0000/g, "").trim().slice(0, MAX_FIELD) : "";
 }
 
-async function saveAnswer(request, env, email) {
+function sameSite(request) {
   const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin) return json({ error: "Not allowed." }, 403);
+  return !origin || origin === new URL(request.url).origin;
+}
+
+/** The request's JSON body, or a Response saying why not. */
+async function readJson(request) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
   if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) {
     return json({ error: "Not allowed." }, 415);
   }
-  if (!env.DB) return json({ error: "Answers can't be sent from this website." }, 503);
   const text = await request.text();
   if (text.length > MAX_BODY) return json({ error: "That's too long to send. Please shorten it." }, 413);
-  let body;
   try {
-    body = JSON.parse(text);
+    const body = JSON.parse(text);
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
   } catch {
-    return json({ error: "Something went wrong. Please try again." }, 400);
+    // fall through
   }
+  return json({ error: "Something went wrong. Please try again." }, 400);
+}
+
+async function saveAnswer(request, env, email) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
+  if (!env.DB) return json({ error: "Answers can't be sent from this website." }, 503);
+  const body = await readJson(request);
+  if (body instanceof Response) return body;
   const slug = clean(body.album);
   const album = acl(env)[slug];
   if (!mayView(album, email)) return json({ error: "This album isn't shared with you." }, 404);
@@ -208,6 +240,298 @@ async function saveAnswer(request, env, email) {
   return json({ ok: true });
 }
 
+// --- Editors' changes ------------------------------------------------------------------
+// Editors change an album here; their changes wait in D1 until the app syncs
+// them into the archive, and meanwhile everyone sees them, laid over the
+// album as it was last put online.
+
+/** The album as last put online (its photos and captions), or null. */
+async function publishedAlbum(request, env, album) {
+  const res = await env.ASSETS.fetch(new Request(new URL(`/s/${album.secret}/album.json`, request.url)));
+  if (!res.ok) return null;
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function round(n) {
+  const f = 10 ** SPOT_DECIMALS;
+  return Math.round(n * f) / f;
+}
+
+function editorName(album, email) {
+  return (album.names && album.names[email]) || email.split("@")[0];
+}
+
+/** Check one change; returns the text to store, or an error message. */
+function cleanEdit(field, value) {
+  if (field === "title" || field === "description") {
+    if (typeof value !== "string") return { error: "Something went wrong. Please try again." };
+    return { value: clean(value) };
+  }
+  if (field === "date_text") {
+    if (typeof value !== "string") return { error: "Something went wrong. Please try again." };
+    const v = clean(value);
+    return v.length > MAX_DATE ? { error: "Please write the date more briefly." } : { value: v };
+  }
+  if (field === "people_add" || field === "people_remove") {
+    const v = typeof value === "string" ? clean(value).replace(/\s+/g, " ") : "";
+    if (!v) return { error: "Type a name first." };
+    return v.length > MAX_NAME ? { error: "That name is too long." } : { value: v };
+  }
+  if (field === "remove_from_album") return { value: "" };
+  if (field === "place") {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "Something went wrong. Please try again." };
+    const out = {};
+    if (value.name !== undefined && value.name !== null) {
+      if (typeof value.name !== "string") return { error: "Something went wrong. Please try again." };
+      out.name = clean(value.name).slice(0, 200);
+    }
+    const hasSpot = value.lat !== undefined && value.lat !== null;
+    if (hasSpot) {
+      const { lat, lon } = value;
+      if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon) ||
+          Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return { error: "That place isn't on the map." };
+      }
+      out.lat = Math.round(lat * 1e6) / 1e6;
+      out.lon = Math.round(lon * 1e6) / 1e6;
+      out.precision = ["exact", "town", "region"].includes(value.precision) ? value.precision : "town";
+    }
+    if (out.name === undefined && !hasSpot) return { error: "Type a place or pick it on the map first." };
+    return { value: JSON.stringify(out) };
+  }
+  return { error: "That can't be changed here." };
+}
+
+async function saveEdit(request, env, email, slug) {
+  const album = acl(env)[slug];
+  if (!mayView(album, email)) return json({ error: "This album isn't shared with you." }, 404);
+  if (!mayEdit(album, email)) return json({ error: "You can see this album, but not change it." }, 403);
+  if (!env.DB) return json({ error: "Changes can't be made on this website." }, 503);
+  const body = await readJson(request);
+  if (body instanceof Response) return body;
+
+  const field = typeof body.field === "string" ? body.field : "";
+  if (!EDIT_FIELDS.includes(field)) return json({ error: "That can't be changed here." }, 400);
+  const photo = typeof body.photo === "string" ? body.photo.toLowerCase() : "";
+  const checked = cleanEdit(field, body.value);
+  if (checked.error) return json({ error: checked.error }, 400);
+  const base = field === "place" && body.base && typeof body.base === "object" ? JSON.stringify(body.base) : body.base;
+  if (base !== undefined && base !== null && typeof base !== "string") return json({ error: "Something went wrong. Please try again." }, 400);
+  if ((base || "").length > MAX_FIELD) return json({ error: "Something went wrong. Please try again." }, 400);
+
+  // The photo must be in this album: as it was put online, or uploaded to it here since.
+  let found = false;
+  if (PHOTO_ID.test(photo)) {
+    const data = await publishedAlbum(request, env, album);
+    found = !!data && Array.isArray(data.photos) && data.photos.some((p) => p.id === photo);
+  } else if (UPLOAD_ID.test(photo)) {
+    found = !!(await env.DB.prepare("SELECT 1 AS x FROM uploads WHERE id = ?1 AND album = ?2").bind(photo, slug).first());
+  }
+  if (!found) return json({ error: "That photo isn't in this album any more." }, 404);
+
+  const [{ results: mine }, { results: all }] = await env.DB.batch([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM edits WHERE email = ?1 AND created_at > ?2")
+      .bind(email, new Date(Date.now() - 86400_000).toISOString()),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM edits"),
+  ]);
+  if (mine[0].n >= EDITS_PER_DAY) return json({ error: "That's a lot of changes for one day! Please make more tomorrow." }, 429);
+  if (all[0].n >= MAX_WAITING_EDITS) {
+    return json({ error: "Too many changes are waiting to go into the archive. Please try again later." }, 429);
+  }
+  const row = await env.DB.prepare(
+    "INSERT INTO edits (album, photo, field, value, base, email, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+  ).bind(slug, photo, field, checked.value, clean(base || ""), email, new Date().toISOString()).first();
+  return json({ ok: true, id: row.id });
+}
+
+async function withdrawEdit(request, env, email, slug, id) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
+  const album = acl(env)[slug];
+  if (!mayEdit(album, email)) return json({ error: "You can't change this album." }, 403);
+  if (!env.DB) return json({ error: "Changes can't be made on this website." }, 503);
+  const r = await env.DB.prepare("DELETE FROM edits WHERE id = ?1 AND album = ?2 AND email = ?3")
+    .bind(Number(id), slug, email).run();
+  if (!r.meta || !r.meta.changes) {
+    return json({ error: "That change has already gone into the archive, so it can't be undone here." }, 404);
+  }
+  return json({ ok: true });
+}
+
+/** Lay one change over a photo as it was put online. */
+function applyEdit(photo, edit) {
+  const v = edit.value;
+  if (edit.field === "title") photo.title = v;
+  else if (edit.field === "description") photo.story = v;
+  else if (edit.field === "date_text") {
+    photo.date = v;
+    photo.dateAbout = "";
+    const year = v.match(/\b(1[0-9]{3}|20[0-9]{2})\b/);
+    photo.year = year ? Number(year[1]) : null;
+  } else if (edit.field === "place") {
+    let p = {};
+    try {
+      p = JSON.parse(v);
+    } catch {
+      return;
+    }
+    if (typeof p.name === "string") photo.place = p.name;
+    if (typeof p.lat === "number" && typeof p.lon === "number") {
+      photo.lat = round(p.lat);
+      photo.lon = round(p.lon);
+    }
+  } else if (edit.field === "people_add") {
+    const people = Array.isArray(photo.people) ? photo.people : [];
+    if (!people.some((n) => n.toLowerCase() === v.toLowerCase())) people.push(v);
+    photo.people = people;
+  } else if (edit.field === "people_remove") {
+    photo.people = (photo.people || []).filter((n) => n.toLowerCase() !== v.toLowerCase());
+  }
+}
+
+// --- Photos editors upload ---------------------------------------------------------------
+// The original goes straight into R2 and is never served to anyone: it may
+// carry GPS details. The browser then sends web copies it made (a canvas
+// drops every hidden detail), which are what the website shows.
+
+function hex(bytes) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function saveUpload(request, env, email, slug) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
+  const album = acl(env)[slug];
+  if (!mayView(album, email)) return json({ error: "This album isn't shared with you." }, 404);
+  if (!mayEdit(album, email)) return json({ error: "You can see this album, but not add to it." }, 403);
+  if (!env.DB || !env.BUCKET) return json({ error: "Photos can't be added on this website yet." }, 503);
+  const type = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+  if (!UPLOAD_TYPES.includes(type)) {
+    return json({ error: "The family archive can take JPEG, PNG, TIFF, WebP and BMP photos." }, 415);
+  }
+  const size = Number(request.headers.get("Content-Length") || 0);
+  if (!size || !request.body) return json({ error: "Something went wrong. Please try again." }, 411);
+  if (size > MAX_UPLOAD) return json({ error: "That photo is too big to add here (the most is 100 MB)." }, 413);
+  let name = "";
+  try {
+    name = decodeURIComponent(request.headers.get("X-File-Name") || "");
+  } catch {
+    name = "";
+  }
+  name = clean(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 200) || "photo";
+
+  const [{ results: mine }, { results: all }] = await env.DB.batch([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM uploads WHERE email = ?1 AND created_at > ?2")
+      .bind(email, new Date(Date.now() - 86400_000).toISOString()),
+    env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads"),
+  ]);
+  if (mine[0].n >= UPLOADS_PER_DAY) return json({ error: "That's a lot of photos for one day! Please add more tomorrow." }, 429);
+  if (all[0].n + size > MAX_WAITING_BYTES) {
+    return json({ error: "Lots of photos are waiting to go into the family archive. Please try again in a day or two." }, 429);
+  }
+  const id = `u${hex(12)}`;
+  const stored = await env.BUCKET.put(`u/${id}/original`, request.body, { httpMetadata: { contentType: type } });
+  if (!stored || stored.size > MAX_UPLOAD) {
+    await env.BUCKET.delete(`u/${id}/original`);
+    return json({ error: "That photo is too big to add here (the most is 100 MB)." }, 413);
+  }
+  await env.DB.prepare(
+    "INSERT INTO uploads (id, album, email, filename, type, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+  ).bind(id, slug, email, name, type, stored.size, new Date().toISOString()).run();
+  return json({ ok: true, id, by: editorName(album, email) });
+}
+
+async function savePreview(request, env, email, slug, id, which) {
+  if (!sameSite(request)) return json({ error: "Not allowed." }, 403);
+  const album = acl(env)[slug];
+  if (!mayEdit(album, email)) return json({ error: "You can't add to this album." }, 403);
+  if (!env.DB || !env.BUCKET) return json({ error: "Photos can't be added on this website yet." }, 503);
+  const row = await env.DB.prepare("SELECT id FROM uploads WHERE id = ?1 AND album = ?2 AND email = ?3")
+    .bind(id, slug, email).first();
+  if (!row) return json({ error: "That photo isn't waiting any more." }, 404);
+  if ((request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase() !== "image/jpeg") {
+    return json({ error: "Not allowed." }, 415);
+  }
+  const size = Number(request.headers.get("Content-Length") || 0);
+  if (!size || !request.body) return json({ error: "Something went wrong. Please try again." }, 411);
+  if (size > MAX_PREVIEW) return json({ error: "That's too big." }, 413);
+  await env.BUCKET.put(`u/${id}/${which}.jpg`, request.body, { httpMetadata: { contentType: "image/jpeg" } });
+  if (which === "p") {
+    const dim = (k) => Math.max(0, Math.min(20000, Math.round(Number(request.headers.get(k)) || 0)));
+    await env.DB.prepare("UPDATE uploads SET has_preview = has_preview | 1, w = ?1, h = ?2 WHERE id = ?3")
+      .bind(dim("X-Width"), dim("X-Height"), id).run();
+  } else {
+    await env.DB.prepare("UPDATE uploads SET has_preview = has_preview | 2 WHERE id = ?1").bind(id).run();
+  }
+  return json({ ok: true });
+}
+
+/** An uploaded photo's web copy, for anyone who may see the album. Never the original. */
+async function servePreview(env, email, slug, id, which) {
+  const album = acl(env)[slug];
+  if (!mayView(album, email) || !env.DB || !env.BUCKET) return notFound(env);
+  const row = await env.DB.prepare("SELECT id FROM uploads WHERE id = ?1 AND album = ?2").bind(id, slug).first();
+  const obj = row && (await env.BUCKET.get(`u/${id}/${which}.jpg`));
+  if (!obj) return notFound(env);
+  return new Response(obj.body, {
+    headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400", ...SECURITY_HEADERS },
+  });
+}
+
+function uploadedPhoto(album, slug, email, u) {
+  const base = `/albums/${slug}/u/${u.id}`;
+  const p = u.has_preview & 1 ? `${base}/p.jpg` : null;
+  return {
+    id: u.id, title: "", date: "", dateAbout: "", year: null, place: "", people: [], story: "", lat: null, lon: null,
+    ai: null, original: null, src: p, thumb: u.has_preview & 2 ? `${base}/t.jpg` : p, w: u.w || null, h: u.h || null,
+    uploaded: true, uploadedBy: editorName(album, u.email), mine: u.email === email, pending: true,
+  };
+}
+
+/** The album with everything editors changed since it was put online, for this visitor. */
+async function albumWithEdits(request, env, email, slug, album) {
+  const data = await publishedAlbum(request, env, album);
+  if (!data) return json({ error: "Not found." }, 404);
+  if (!Array.isArray(data.photos)) data.photos = [];
+  data.editable = mayEdit(album, email) && !!env.DB;
+  data.canUpload = data.editable && !!env.BUCKET;
+  data.me = email;
+  data.myEdits = [];
+  if (!env.DB) return json(data);
+  let edits = [];
+  try {
+    if (env.BUCKET) {
+      const uploads = (await env.DB.prepare(
+        "SELECT id, email, has_preview, w, h FROM uploads WHERE album = ?1 ORDER BY created_at, id LIMIT 2000",
+      ).bind(slug).all()).results || [];
+      for (const u of uploads) data.photos.push(uploadedPhoto(album, slug, email, u));
+    }
+    edits = (await env.DB.prepare(
+      "SELECT id, photo, field, value, email, created_at FROM edits WHERE album = ?1 ORDER BY id LIMIT 5000",
+    ).bind(slug).all()).results || [];
+  } catch {
+    return json(data); // the tables aren't there yet: show the album as published
+  }
+  const byId = new Map(data.photos.map((p) => [p.id, p]));
+  const removed = new Set();
+  for (const e of edits) {
+    const photo = byId.get(e.photo);
+    if (!photo) continue;
+    if (e.field === "remove_from_album") removed.add(e.photo);
+    else applyEdit(photo, e);
+    photo.pending = true;
+    const who = editorName(album, e.email);
+    photo.changedBy = Array.from(new Set([...(photo.changedBy || []), who]));
+    if (e.email === email) {
+      data.myEdits.push({ id: e.id, photo: e.photo, field: e.field, value: e.value, created_at: e.created_at });
+    }
+  }
+  data.photos = data.photos.filter((p) => !removed.has(p.id));
+  return json(data);
+}
+
 // --- Routing ------------------------------------------------------------------------------
 
 export default {
@@ -225,6 +549,18 @@ export default {
     if (path === "/api/answers") {
       return request.method === "POST" ? saveAnswer(request, env, email) : json({ error: "Not allowed." }, 405);
     }
+    const edit = path.match(/^\/api\/albums\/([a-z0-9-]{1,60})\/edits(?:\/([0-9]{1,15}))?$/);
+    if (edit) {
+      if (!edit[2] && request.method === "POST") return saveEdit(request, env, email, edit[1]);
+      if (edit[2] && request.method === "DELETE") return withdrawEdit(request, env, email, edit[1], edit[2]);
+      return json({ error: "Not allowed." }, 405);
+    }
+    const up = path.match(/^\/api\/albums\/([a-z0-9-]{1,60})\/uploads(?:\/(u[0-9a-f]{24})\/(p|t)\.jpg)?$/);
+    if (up) {
+      if (!up[2] && request.method === "POST") return saveUpload(request, env, email, up[1]);
+      if (up[2] && request.method === "PUT") return savePreview(request, env, email, up[1], up[2], up[3]);
+      return json({ error: "Not allowed." }, 405);
+    }
     if (path.startsWith("/api/")) return json({ error: "Not found." }, 404);
 
     const m = path.match(/^\/albums\/([a-z0-9-]{1,60})(\/?)(index\.html|album\.json)?$/);
@@ -232,12 +568,15 @@ export default {
       const album = acl(env)[m[1]];
       if (m[3] === "album.json") {
         // An album's photos and captions, for searching and mapping every album from the list of albums.
-        return mayView(album, email) ? asset(request, env, `/s/${album.secret}/album.json`) : json({ error: "Not found." }, 404);
+        // Editors' changes are laid over it, so everyone sees them straight away.
+        return mayView(album, email) ? albumWithEdits(request, env, email, m[1], album) : json({ error: "Not found." }, 404);
       }
       if (!mayView(album, email)) return notFound(env);
       if (!m[2]) return Response.redirect(new URL(`/albums/${m[1]}/`, url).toString() + url.search, 301);
       return asset(request, env, `/s/${album.secret}/index.html`);
     }
+    const copy = path.match(/^\/albums\/([a-z0-9-]{1,60})\/u\/(u[0-9a-f]{24})\/(p|t)\.jpg$/);
+    if (copy && request.method === "GET") return servePreview(env, email, copy[1], copy[2], copy[3]);
     if (path.startsWith("/albums/")) return notFound(env);
 
     return asset(request, env, path + url.search, null);

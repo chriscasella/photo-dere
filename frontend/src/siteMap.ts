@@ -132,3 +132,34 @@ export function createFamilyMap(
     },
   };
 }
+
+export interface PlacePicker {
+  destroy(): void;
+}
+
+/** Click or tap to drop a pin where a photo was taken (for editors). */
+export function createPlacePicker(
+  el: HTMLElement,
+  opts: { dark: boolean; start: { lat: number; lon: number } | null; onPick: (lat: number, lon: number, zoom: number) => void },
+): PlacePicker {
+  const map = createBaseMap(el, opts.dark ? "dark" : "light");
+  const pin = L.divIcon({ html: '<span class="map-pin"></span>', className: "", iconSize: [28, 28], iconAnchor: [14, 28] });
+  let marker: L.Marker | null = null;
+  const put = (lat: number, lon: number) => {
+    if (marker) marker.setLatLng([lat, lon]);
+    else marker = L.marker([lat, lon], { icon: pin, keyboard: false, interactive: false }).addTo(map);
+  };
+  if (opts.start) {
+    put(opts.start.lat, opts.start.lon);
+    map.setView([opts.start.lat, opts.start.lon], 9);
+  } else {
+    map.setView([39, -95], 4);
+  }
+  map.on("click", (e: L.LeafletMouseEvent) => {
+    const { lat } = e.latlng;
+    const lon = e.latlng.wrap().lng;
+    put(lat, lon);
+    opts.onPick(lat, lon, map.getZoom());
+  });
+  return { destroy: () => map.remove() };
+}

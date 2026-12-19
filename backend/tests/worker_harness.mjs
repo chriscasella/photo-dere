@@ -7,7 +7,9 @@
 // serves a site written by app.share.site.write_to() at http://127.0.0.1:<port>,
 // signed in as <email> (or as whoever the "as" cookie names).
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { join, normalize, extname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -36,39 +38,76 @@ export async function signToken(keys, claims) {
   return `${header}.${payload}.${b64url(new Uint8Array(sig))}`;
 }
 
-/** Enough of D1 for the Worker: the answers table, in memory. */
+/** D1, in memory: real SQLite (node:sqlite) with the website's own tables
+ * (app/share/d1_schema.sql), behind D1's prepare/bind/all/run/first/batch. */
 export class FakeD1 {
   constructor() {
-    this.rows = [];
+    this.db = new DatabaseSync(":memory:");
+    const schema = readFileSync(join(here, "..", "app", "share", "d1_schema.sql"), "utf8");
+    for (const sql of schema.replace(/^--.*$/gm, "").split(";").map((x) => x.trim()).filter(Boolean)) this.db.exec(sql);
   }
-  prepare(sql) {
-    const db = this;
+  /** Rows of a table, for tests to look at. */
+  table(name) {
+    return this.db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all().map((r) => ({ ...r }));
+  }
+  get rows() {
+    return this.table("answers");
+  }
+  exec(sql, ...args) {
+    return this.db.prepare(sql).run(...args);
+  }
+  prepare(text) {
+    const db = this.db;
     let args = [];
+    // D1 numbers its parameters (?1, ?2); node:sqlite only takes plain ones, in order.
+    const order = [...text.matchAll(/\?(\d+)/g)].map((m) => Number(m[1]) - 1);
+    const sql = order.length ? text.replace(/\?\d+/g, "?") : text;
+    const check = (a) => {
+      for (const v of a) if (v === undefined) throw new Error("D1_TYPE_ERROR: undefined can't be bound");
+      return order.length ? order.map((i) => a[i]) : a;
+    };
     const stmt = {
       bind(...a) {
-        args = a;
+        args = check(a);
         return stmt;
       },
       async all() {
-        if (/COUNT\(\*\) AS n FROM answers WHERE email/.test(sql)) {
-          return { results: [{ n: db.rows.filter((r) => r.email === args[0] && r.created_at > args[1]).length }] };
-        }
-        if (/COUNT\(\*\) AS n FROM answers/.test(sql)) return { results: [{ n: db.rows.length }] };
-        throw new Error(`FakeD1: unexpected query ${sql}`);
+        return { results: db.prepare(sql).all(...args).map((r) => ({ ...r })), success: true, meta: {} };
+      },
+      async first() {
+        const r = db.prepare(sql).all(...args)[0];
+        return r ? { ...r } : null;
       },
       async run() {
-        if (/^INSERT INTO answers/.test(sql)) {
-          const [id, album, photo, email, who, when_text, place, story, created_at] = args;
-          db.rows.push({ id, album, photo, email, who, when_text, place, story, created_at });
-          return { success: true };
-        }
-        throw new Error(`FakeD1: unexpected statement ${sql}`);
+        if (/\bRETURNING\b/i.test(sql)) return { success: true, results: db.prepare(sql).all(...args), meta: {} };
+        const r = db.prepare(sql).run(...args);
+        return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
       },
     };
     return stmt;
   }
   async batch(stmts) {
     return Promise.all(stmts.map((s) => s.all()));
+  }
+}
+
+/** R2, in memory: put (streams too), get, delete. */
+export class FakeR2 {
+  constructor() {
+    this.objects = new Map();
+  }
+  async put(key, body, opts = {}) {
+    const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+    const obj = { key, size: bytes.length, bytes, httpMetadata: opts.httpMetadata || {} };
+    this.objects.set(key, obj);
+    return { key, size: obj.size, httpMetadata: obj.httpMetadata };
+  }
+  async get(key) {
+    const obj = this.objects.get(key);
+    return obj ? { key, size: obj.size, httpMetadata: obj.httpMetadata, body: new Response(obj.bytes).body } : null;
+  }
+  async delete(keys) {
+    for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
   }
 }
 
@@ -95,16 +134,25 @@ export function assetsFrom(source) {
   };
 }
 
-export function makeEnv({ keys, acl, assets, db = new FakeD1(), title = "Family Photos" }) {
-  return { ACL: JSON.stringify(acl), SITE_TITLE: title, ACCESS_AUD: AUD, ACCESS_CERTS: keys.certs, ASSETS: assets, DB: db };
+export function makeEnv({ keys, acl, assets, db = new FakeD1(), bucket = new FakeR2(), title = "Family Photos" }) {
+  return { ACL: JSON.stringify(acl), SITE_TITLE: title, ACCESS_AUD: AUD, ACCESS_CERTS: keys.certs, ASSETS: assets, DB: db, BUCKET: bucket };
 }
 
-export async function call(env, keys, path, { email, method = "GET", body, headers = {}, token } = {}) {
+export async function call(env, keys, path, { email, method = "GET", body, raw, headers = {}, token } = {}) {
   const h = new Headers(headers);
   if (token !== undefined) h.set("Cf-Access-Jwt-Assertion", token);
   else if (email) h.set("Cf-Access-Jwt-Assertion", await signToken(keys, { email }));
   if (body !== undefined && !h.has("Content-Type")) h.set("Content-Type", "application/json");
-  const req = new Request(`http://site.test${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  // raw: bytes sent as they are (a file), with their length, the way a browser sends a file.
+  if (raw !== undefined && !h.has("Content-Length")) h.set("Content-Length", String(raw.length));
+  const payload = raw !== undefined ? raw : body === undefined ? undefined : JSON.stringify(body);
+  const req = new Request(`http://site.test${path}`, { method, headers: h, body: payload });
+  if (raw !== undefined) {
+    // Node's Request drops a Content-Length set by hand; Cloudflare passes the browser's on.
+    const len = h.get("Content-Length");
+    const get = req.headers.get.bind(req.headers);
+    req.headers.get = (k) => (k.toLowerCase() === "content-length" ? len : get(k));
+  }
   return worker.fetch(req, env);
 }
 

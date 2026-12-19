@@ -169,10 +169,56 @@ export default function ShareSettings({ onChanged, scrollTo }: { onChanged?: () 
               <input type="checkbox" checked={s.check_on_open} disabled={!s.has_token}
                      onChange={(e) => act(async () => ({ ...(await shareApi.update({ check_on_open: e.target.checked })), job_id: null }))} />
               <span>
-                Check for answers from family when the app opens
-                <span className="muted"> — otherwise, use Check for answers under Albums.</span>
+                Check the website for answers from family when the app opens
+                <span className="muted">
+                  {" "}— and, while the app is open, for changes from people who can edit an album, every 10 minutes.
+                  Otherwise, check from Albums.
+                </span>
               </span>
             </label>
+          )}
+          {s.has_token && !editing && (
+            <div className="pack-card uploads-card">
+              <strong>Photos added by family</strong>
+              {s.uploads === "ok" ? (
+                <p className="muted">
+                  People who can edit an album can add photos to it on the website. Cloudflare keeps them (in its R2
+                  storage) only until this app brings them into your archive, then they're deleted there. Anything left
+                  behind is deleted after 30 days.
+                </p>
+              ) : (
+                <>
+                  <p className="muted">
+                    People who can edit an album can already change its details on the website. To let them add photos
+                    too, the website needs Cloudflare's storage, called R2:
+                  </p>
+                  <ol className="share-steps">
+                    <li>
+                      <strong>Turn on R2.</strong> In the Cloudflare dashboard, open <em>R2 Object Storage</em> and follow
+                      the steps. Cloudflare asks for a payment method even for its free allowance (10 GB a month).
+                      Photos only wait there until this app collects them, so they use a tiny part of it.
+                    </li>
+                    <li>
+                      <strong>Ask Cloudflare to tell you about charges.</strong> In the dashboard, open{" "}
+                      <em>Notifications</em> and add a billing notification, so you'd hear if anything were ever charged.
+                    </li>
+                    {s.uploads === "no_permission" && (
+                      <li>
+                        <strong>Let the token use R2.</strong> In Cloudflare, open <em>My Profile</em>, <em>API Tokens</em>,
+                        edit this app's token and add <em>Account, Workers R2 Storage, Edit</em>. Or{" "}
+                        <a href={s.token_url} target="_blank" rel="noreferrer">make a new token</a> and paste it here.
+                      </li>
+                    )}
+                    <li>Come back and press <strong>Check Again</strong>.</li>
+                  </ol>
+                  {s.uploads === "not_enabled" && <p className="field-hint muted" role="status">R2 isn't turned on in this Cloudflare account yet.</p>}
+                  {s.uploads === "no_permission" && <p className="field-hint warn" role="status">The token isn't allowed to use R2 yet.</p>}
+                </>
+              )}
+              <div className="actions">
+                <button className="btn" onClick={() => act(() => shareApi.checkUploads())}>Check Again</button>
+              </div>
+            </div>
           )}
           {error && <p className="error" role="alert">{error}</p>}
           <div className="actions">

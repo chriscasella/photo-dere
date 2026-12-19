@@ -100,8 +100,8 @@ def test_people(client):
     ]})
     assert r.status_code == 200, r.text
     assert r.json()["shared_with"] == [
-        {"email": "joe@example.com", "name": ""},
-        {"email": "ruth@example.com", "name": "Aunt Ruth"},
+        {"email": "joe@example.com", "name": "", "role": "viewer"},
+        {"email": "ruth@example.com", "name": "Aunt Ruth", "role": "viewer"},
     ]
     assert r.json()["people"] == 2
 

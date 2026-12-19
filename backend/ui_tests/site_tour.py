@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,8 @@ def build_site(work: Path, scans: Path) -> tuple[Path, Path]:
         metadata.apply_edit(conn, ids[4:6], {"location": "Albany, New York", "people": ["Mom", "Dad"],
                                              "place": {"lat": 42.6526, "lon": -73.7562, "precision": "town"}})
         album = albums.create(conn, "Lake house summers", "Summers at the lake, 1955–1965.", ids)
-        albums.set_people(conn, album, [{"email": "ruth@example.com", "name": "Ruth"}])
+        albums.set_people(conn, album, [{"email": "ruth@example.com", "name": "Ruth"},
+                                        {"email": "amy@example.com", "name": "Aunt Amy", "role": "editor"}])
         other = albums.create(conn, "Mom and Dad's wedding", "", ids[4:7])
         albums.set_people(conn, other, [{"email": "joe@example.com"}])
         # An AI-colorized version of the first photo, shown in the album: before and after.
@@ -91,7 +93,7 @@ def wait_for_site() -> None:
     raise RuntimeError("site did not start")
 
 
-def tour(page: Page, shots: Path) -> None:
+def tour(page: Page, shots: Path, scans: Path) -> None:
     shot = lambda name: page.screenshot(path=shots / f"{name}.png")  # noqa: E731
     page.context.add_cookies([{"name": "as", "value": "ruth@example.com", "url": SITE}])
 
@@ -229,6 +231,117 @@ def tour(page: Page, shots: Path) -> None:
     page.wait_for_timeout(1200)
     shot("s11-phone-map")
 
+    editing(page, shot, scans)
+
+
+def editing(page: Page, shot, scans: Path) -> None:
+    """An editor changes the album right on the website; a viewer sees it, but can't change it."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.emulate_media(color_scheme="light")
+    page.on("dialog", lambda d: d.accept())
+    viewer = page.locator(".viewer")
+    page.context.add_cookies([{"name": "as", "value": "amy@example.com", "url": SITE}])
+    page.goto(SITE + "/albums/lake-house-summers/")
+    expect(page.locator(".tile")).to_have_count(14)
+    page.locator(".tile-open").first.click()
+    form = viewer.locator(".details.editing")
+    expect(form).to_be_visible()
+    expect(form.locator("form.ask")).to_have_count(0)
+
+    title = form.get_by_label("Title")
+    expect(title).to_have_value("Grandma on the porch")
+    expect(form.get_by_label("Story")).to_have_value(re.compile("^Every July we drove up"))
+    title.fill("Grandma Rose on the porch")
+    title.press("Enter")
+    expect(page.locator(".toast")).to_contain_text("Title saved")
+    when = form.get_by_label("When")
+    when.fill("about 1957")
+    when.press("Tab")
+    expect(page.locator(".toast")).to_contain_text("Date saved")
+    form.get_by_label("Add a person").fill("Uncle Walter")
+    form.get_by_role("button", name="Add", exact=True).click()
+    expect(form.locator(".chip", has_text="Uncle Walter")).to_be_visible()
+    form.get_by_role("button", name="Take Joe off this photo").click()
+    expect(form.locator(".chip", has_text="Joe")).to_have_count(0)
+    expect(form.locator(".pending-note")).to_be_visible()
+    page.wait_for_timeout(300)
+    shot("e01-editor-details")
+
+    # Undo takes the last change back.
+    page.locator(".toast").get_by_role("button", name="Undo").click()
+    expect(page.locator(".toast")).to_have_text("Undone.")
+    expect(form.locator(".chip", has_text="Joe")).to_be_visible()
+
+    # The place, picked on the map.
+    form.get_by_role("button", name="Move on the Map").click()
+    picker = page.locator(".picker")
+    expect(picker.locator(".leaflet-container")).to_be_visible(timeout=15000)
+    page.wait_for_timeout(600)
+    picker.locator(".picker-map").click(position={"x": 300, "y": 200})
+    expect(picker.locator(".map-pin")).to_be_visible()
+    shot("e02-place-picker")
+    picker.get_by_role("button", name="Use This Spot").click()
+    expect(picker).to_have_count(0)
+    expect(page.locator(".toast")).to_contain_text("Place saved")
+    page.keyboard.press("Escape")
+
+    # Taking photos out of the album: choose them in the grid.
+    page.get_by_role("button", name="Select").click()
+    tiles = page.locator(".tile-open")
+    tiles.nth(12).click()
+    tiles.nth(13).click()
+    expect(page.locator(".pick-count")).to_have_text("2 photos selected")
+    page.wait_for_timeout(300)
+    shot("e03-select")
+    page.get_by_role("button", name="Take Out of Album").click()
+    expect(page.locator(".tile")).to_have_count(12)
+    expect(page.locator(".toast")).to_contain_text("2 photos taken out")
+
+    # Adding photos: the browser makes the copies everyone sees; HEIC is refused with a way forward.
+    heic = scans.parent / "IMG_0001.HEIC"
+    heic.write_bytes(b"not readable here")
+    photo = sorted(scans.rglob("*.jpg"))[-1]
+    page.locator("input[type=file]").set_input_files([str(photo), str(heic)])
+    panel = page.locator(".upload-panel")
+    expect(panel.get_by_role("strong")).to_have_text("1 of 2 photos added", timeout=20000)
+    expect(panel).to_contain_text("can't read HEIC photos yet")
+    expect(page.locator(".tile")).to_have_count(13)
+    page.wait_for_timeout(400)
+    shot("e03b-uploaded")
+    panel.get_by_role("button", name="Close").click()
+    page.locator(".tile.pending .tile-open").last.click()
+    expect(viewer.locator(".pending-note")).to_contain_text("Added here by you")
+    viewer.locator(".details.editing").get_by_label("Title").fill("Uncle Walter's new boat")
+    viewer.locator(".details.editing").get_by_label("Title").press("Enter")
+    expect(page.locator(".toast")).to_contain_text("Title saved")
+    page.keyboard.press("Escape")
+
+    # Phone: the editor's details under the photo.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.emulate_media(color_scheme="dark")
+    page.reload()
+    expect(page.locator(".tile")).to_have_count(13)
+    page.get_by_role("button", name="Grandma Rose on the porch").click()
+    viewer.locator(".details").scroll_into_view_if_needed()
+    page.wait_for_timeout(300)
+    shot("e04-phone-editor")
+    page.keyboard.press("Escape")
+
+    # A viewer sees the changes straight away, but can't make any.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.emulate_media(color_scheme="light")
+    page.context.add_cookies([{"name": "as", "value": "ruth@example.com", "url": SITE}])
+    page.goto(SITE + "/albums/lake-house-summers/")
+    expect(page.locator(".tile")).to_have_count(13)
+    expect(page.get_by_role("button", name="Select")).to_have_count(0)
+    expect(page.get_by_role("button", name="Add Photos")).to_have_count(0)
+    page.locator(".tile-open").first.click()
+    expect(viewer.get_by_role("heading", name="Grandma Rose on the porch")).to_be_visible()
+    expect(viewer.locator(".details.editing")).to_have_count(0)
+    expect(viewer.get_by_text("about 1957")).to_be_visible()
+    expect(viewer.locator("form.ask")).to_be_visible()
+    shot("e05-viewer-sees-changes")
+
 
 def main() -> int:
     shots = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.gettempdir()) / "photo-archive-site-tour"
@@ -250,7 +363,7 @@ def main() -> int:
             page.on("pageerror", lambda e: errors.append(f"{e}\n{e.stack}"))
             page.on("console", lambda m: m.type == "error" and "404" not in m.text and errors.append(m.text))
             try:
-                tour(page, shots)
+                tour(page, shots, scans)
             except Exception:
                 page.screenshot(path=shots / "FAILED.png")
                 raise

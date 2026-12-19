@@ -11,7 +11,7 @@ interface Props {
   onView: (view: View) => void;
   facets: Facets | null;
   albumCount?: number;
-  albumBadge?: number; // new answers from family
+  albumBadge?: number; // new answers from family, and website changes that need a choice
   backup: BackupStatus | null;
   onAddFiles: () => void;
   onAddFolder: () => void;
@@ -90,7 +90,7 @@ export default function Sidebar({ view, onView, facets, albumCount, albumBadge, 
         <button key={v} className="nav-item" aria-current={view === v ? "page" : undefined} onClick={() => onView(v)}>
           <Icon size={20} aria-hidden="true" /> {label}
           {v === "albums" && !!albumBadge ? (
-            <span className="count badge" title={`${albumBadge} new ${albumBadge === 1 ? "answer" : "answers"} from family`}>{albumBadge}</span>
+            <span className="count badge" title={`${albumBadge} from family to look at`}>{albumBadge}</span>
           ) : counts[v] !== undefined && counts[v]! > 0 && <span className="count">{counts[v]!.toLocaleString()}</span>}
         </button>
       ))}

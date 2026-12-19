@@ -356,16 +356,17 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .share-steps a { display: inline-flex; align-items: center; gap: 0.25rem; }
 .share-steps .field:first-of-type { margin-top: 0.6rem; }
 .share-settings .facts a { word-break: break-all; }
-.modal.share-dialog { max-width: 600px; }
+.modal.share-dialog { max-width: 660px; }
 .share-state { display: flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0; padding: 0.6rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); font-weight: 600; }
 .share-state.online { background: var(--ok-soft); color: var(--ok); }
 .share-state.changed { background: var(--accent-soft); color: var(--accent-ink); }
 .share-state .muted { font-weight: 500; }
-.people-list { list-style: none; margin: 0 0 0.6rem; padding: 0; display: grid; gap: 0.35rem; max-height: 30vh; overflow-y: auto; }
+.people-list { list-style: none; margin: 0 0 0.6rem; padding: 0; display: grid; gap: 0.35rem; max-height: 30vh; overflow-y: auto; overflow-x: hidden; }
 .people-list li { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.4rem 0.4rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
 .people-list li > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 0.6rem; align-items: baseline; }
 .people-list li > span .muted { font-size: 0.9rem; overflow-wrap: anywhere; }
-.person-add { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 0.5rem; }
+.person-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; gap: 0.5rem; }
+.modal .role-select { width: auto; flex: none; min-width: 0; }
 .share-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1.1rem; padding: 0.7rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
 .share-link a { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
 .share-dialog .actions .spacer { flex: 1; }

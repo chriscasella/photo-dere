@@ -5,8 +5,10 @@ Where things live:
 * the archive (originals, edits, archive.db) stays on this computer;
 * web-size copies of shared photos go to Cloudflare as the website's files;
 * who may see which album is written into the website's script;
-* relatives' answers wait in a small Cloudflare D1 database until the app
-  fetches them into archive.db and deletes them there;
+* relatives' answers, and editors' changes, wait in a small Cloudflare D1
+  database until the app fetches them into archive.db and deletes them there;
+* photos editors upload wait in R2 storage (when it's turned on) until the
+  app has downloaded them, and are then deleted there;
 * the Cloudflare token stays on this computer (see secret_store).
 
 Nothing here runs unless the person has connected sharing and asked to
@@ -14,6 +16,7 @@ publish, take down or fetch: the app never contacts Cloudflare on its own."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -35,12 +38,7 @@ log = logging.getLogger(__name__)
 SETTINGS_KEY = "share_site"
 WORKER_JS = Path(__file__).with_name("worker.js")
 ACL_MARKER = "const DEPLOYED_ACL = null;"
-ANSWERS_TABLE = (
-    "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, album TEXT NOT NULL, photo TEXT NOT NULL, "
-    "email TEXT NOT NULL, who TEXT NOT NULL DEFAULT '', when_text TEXT NOT NULL DEFAULT '', "
-    "place TEXT NOT NULL DEFAULT '', story TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
-)
-ANSWERS_INDEX = "CREATE INDEX IF NOT EXISTS answers_by_email ON answers (email, created_at)"
+D1_SCHEMA = Path(__file__).with_name("d1_schema.sql")
 
 # Tests swap in a fake Cloudflare here.
 transport_factory: Callable[[], Transport | None] = lambda: None
@@ -84,6 +82,63 @@ def names_for(archive: Archive) -> tuple[str, str]:
     return f"family-photos-{short}", f"family-photos-answers-{short}"
 
 
+def bucket_name(archive: Archive) -> str:
+    return f"family-photos-uploads-{archive_settings.archive_id(archive)[:6]}"
+
+
+def setup_r2(cf: Cloudflare, cfg: dict[str, Any], archive: Archive) -> str:
+    """Storage for photos editors upload, if the account allows it. Returns
+    the state ("ok", "not_enabled", "no_permission"); never fails setup."""
+    try:
+        state = cf.r2_state(cfg["account_id"])
+        if state == "ok":
+            cfg["r2_bucket"] = cf.ensure_bucket(cfg["account_id"], bucket_name(archive))
+            cf.set_lifecycle(cfg["account_id"], cfg["r2_bucket"])
+    except CloudflareError as e:
+        log.warning("Couldn't set up R2: %s", e)
+        state = "no_permission" if e.status in (401, 403) else "error"
+    cfg["r2_state"] = state
+    if state != "ok":
+        cfg.pop("r2_bucket", None)
+    return state
+
+
+def check_uploads(archive: Archive) -> tuple[str, bool]:
+    """Try again to set up storage for uploads (after the person turned R2
+    on, or gave the token the permission). Returns (state, newly ready)."""
+    cfg = config(archive)
+    if not cfg or not cfg.get("account_id"):
+        raise NotConnected("Sharing online isn't set up yet.")
+    was = cfg.get("r2_state")
+    state = setup_r2(client(), cfg, archive)
+    save_config(archive, cfg)
+    return state, state == "ok" and was != "ok"
+
+
+def uploads_bucket(cfg: dict[str, Any]) -> str | None:
+    """The R2 bucket the website may put uploads in, when it's ready."""
+    return cfg.get("r2_bucket") if cfg.get("r2_state") == "ok" else None
+
+
+def d1_statements() -> list[str]:
+    text = re.sub(r"^--.*$", "", D1_SCHEMA.read_text(encoding="utf-8"), flags=re.M)
+    return [sql.strip() for sql in text.split(";") if sql.strip()]
+
+
+def ensure_d1_schema(cf: Cloudflare, cfg: dict[str, Any]) -> bool:
+    """Make the database's tables, when they're missing or this app has new
+    ones. True if anything was run."""
+    if not cfg.get("d1_id"):
+        return False
+    version = hashlib.sha256(D1_SCHEMA.read_bytes()).hexdigest()[:12]
+    if cfg.get("d1_schema") == version:
+        return False
+    for sql in d1_statements():
+        cf.query(cfg["account_id"], cfg["d1_id"], sql)
+    cfg["d1_schema"] = version
+    return True
+
+
 def clean_owners(raw: list[str]) -> list[str]:
     owners = []
     for e in raw:
@@ -105,6 +160,11 @@ def status(archive: Archive) -> dict[str, Any]:
             "FROM album_publish ap"
         ).fetchall()
         new_answers = conn.execute("SELECT COUNT(*) FROM family_answers WHERE status = 'new'").fetchone()[0]
+        new_conflicts = conn.execute("SELECT COUNT(*) FROM web_conflicts WHERE status = 'new'").fetchone()[0]
+        has_editors = conn.execute(
+            "SELECT 1 FROM album_people pe JOIN album_publish ap ON ap.album_id = pe.album_id "
+            "WHERE pe.role = 'editor' AND ap.wanted = 1 LIMIT 1"
+        ).fetchone() is not None
         busy = conn.execute(
             "SELECT params_json FROM jobs WHERE type IN ('share_publish', 'share_setup', 'share_remove') "
             "AND status IN ('queued', 'running')"
@@ -142,10 +202,16 @@ def status(archive: Archive) -> dict[str, Any]:
         "owners": cfg.get("owners", []) if cfg else [],
         "account": cfg.get("account_name") if cfg else None,
         "address_created_at": cfg.get("address_created_at") if cfg else None,
-        "check_on_open": bool(cfg and cfg.get("check_on_open")),
+        # Check the website when the app opens (and every 10 minutes): on by
+        # default once someone can change albums there, until turned off.
+        "check_on_open": bool(cfg and cfg.get("check_on_open", has_editors)),
+        "uploads": (cfg.get("r2_state") or "unknown") if cfg else "unknown",  # ok, not_enabled, no_permission
         "publishing": publishing,
         "albums": shared,
         "new_answers": new_answers,
+        "new_conflicts": new_conflicts,
+        "has_editors": has_editors,  # someone can change albums on the website: sync now and then
+        "synced_at": cfg.get("synced_at") if cfg else None,
     }
 
 
@@ -187,8 +253,12 @@ def run_setup(ctx: JobContext) -> dict:
 
     ctx.progress(0.35, "Making the inbox for answers from family…", force=True)
     cfg["d1_id"] = cf.ensure_database(account["id"], db_name)
-    cf.query(account["id"], cfg["d1_id"], ANSWERS_TABLE)
-    cf.query(account["id"], cfg["d1_id"], ANSWERS_INDEX)
+    cfg.pop("d1_schema", None)  # a database made again needs its tables again
+    ensure_d1_schema(cf, cfg)
+    save_config(archive, cfg)
+
+    ctx.progress(0.4, "Checking storage for photos the family uploads…", force=True)
+    setup_r2(cf, cfg, archive)
     save_config(archive, cfg)
 
     publish(ctx, cfg, cf, start=0.45)
@@ -265,6 +335,8 @@ def publish(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, start: float =
     if not cfg.get("app_id") or not cfg.get("aud"):
         step(0.0, "Protecting the website with sign-in…")
         protect_first(ctx, cfg, cf)
+    if ensure_d1_schema(cf, cfg):  # a website made by an older version of the app
+        save_config(archive, cfg)
 
     step(0.0, "Getting the photos ready…")
     site = S.build(archive, cfg.get("title", "Family Photos"))
@@ -285,7 +357,7 @@ def publish(ctx: JobContext, cfg: dict[str, Any], cf: Cloudflare, start: float =
     step(0.82, "Putting the albums online…")
     code = worker_code(site.acl(owners))
     vars_ = {"SITE_TITLE": cfg.get("title", "Family Photos"), "TEAM_DOMAIN": cfg["team_domain"], "ACCESS_AUD": cfg["aud"]}
-    cf.deploy(account, script, code, jwt, vars=vars_, database=cfg.get("d1_id"))
+    cf.deploy(account, script, code, jwt, vars=vars_, database=cfg.get("d1_id"), bucket=uploads_bucket(cfg))
 
     step(0.9, "Updating who can sign in…")
     cfg["policy_id"] = cf.save_policy(account, cfg.get("policy_id"), f"{script} family", site.everyone(owners))
@@ -357,6 +429,11 @@ def run_remove(ctx: JobContext) -> dict:
         ctx.progress(0.8, "Removing the answers inbox…", force=True)
         if cfg.get("d1_id"):
             cf.delete_database(account, cfg["d1_id"])
+        if cfg.get("r2_bucket"):
+            try:  # only possible once it's empty; its 30-day rule empties it anyway
+                cf.delete_bucket(account, cfg["r2_bucket"])
+            except CloudflareError as e:
+                log.warning("Couldn't remove the uploads storage: %s", e)
     with ctx.archive.db() as conn:
         conn.execute("DELETE FROM album_publish")
     save_config(ctx.archive, None)

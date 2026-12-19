@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, Globe, ImageMinus, ImageUp, MapPin, MessageSquareText, Search, Tag, Trash2,
-  Undo2, UserPlus, X,
+  Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, Globe, ImageMinus, ImageUp, MapPin, MessageSquareText, RefreshCw,
+  Search, Tag, Trash2, Undo2, UserPlus, X,
 } from "lucide-react";
 import {
   albumsApi,
@@ -35,6 +35,8 @@ import BackupDialog from "./BackupDialog";
 import BulkEditDialog, { type BulkFocus } from "./BulkEditDialog";
 import ExportDialog from "./ExportDialog";
 import FamilyAnswers from "./FamilyAnswers";
+import WebChanges from "./WebChanges";
+import { useShareJob } from "./ShareSettings";
 import MapView from "./MapView";
 import PeopleView from "./PeopleView";
 import PlacesView from "./PlacesView";
@@ -97,6 +99,9 @@ export default function Library({ info }: Props) {
   const [share, setShare] = useState<ShareStatus | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [syncJob, setSyncJob] = useState<number | null>(null);
+  const autoSync = useRef(true); // stops after a failed sync (offline, say) until the next manual one
   const [settingsFocus, setSettingsFocus] = useState<"share" | undefined>(undefined);
   const checkedAnswers = useRef(false);
   const [aiVersion, setAiVersion] = useState(0);
@@ -138,14 +143,36 @@ export default function Library({ info }: Props) {
     }, () => {});
     shareApi.status().then((s) => {
       setShare(s);
-      // Only if the person asked for it in Settings: fetch answers once when the app opens.
+      // Only if the person asked for it in Settings (on by default once someone can edit
+      // an album online): check the website once when the app opens.
       if (!checkedAnswers.current && s.connected && s.has_token && s.check_on_open) {
         checkedAnswers.current = true;
         shareApi.fetchAnswers().then((r) => { if (r.new) void shareApi.status().then(setShare); }, () => {});
+        if (s.has_editors) shareApi.sync().then((r) => setSyncJob(r.job_id), () => {});
       }
       checkedAnswers.current = true;
     }, () => {});
   }, []);
+
+  // Editors' changes on the website: brought in on request, and every 10 minutes while the app is open.
+  useShareJob(syncJob, (done) => {
+    setSyncJob(null);
+    autoSync.current = done.status !== "failed";
+    refreshMeta();
+    reloadPhotos();
+  });
+  const syncNow = useCallback(() => {
+    autoSync.current = true;
+    shareApi.sync().then((r) => setSyncJob(r.job_id), (e: Error) => setError(e.message));
+  }, []);
+  const autoSyncOn = !!(share?.connected && share.has_token && share.has_editors && share.check_on_open);
+  useEffect(() => {
+    if (!autoSyncOn) return;
+    const id = window.setInterval(() => {
+      if (autoSync.current) shareApi.sync().then((r) => setSyncJob(r.job_id), () => {});
+    }, 10 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [autoSyncOn]);
 
   useEffect(reloadPhotos, [reloadPhotos]);
   useEffect(refreshMeta, [refreshMeta]);
@@ -225,7 +252,7 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen ||
-          addToAlbumOpen || albumEdit || shareOpen || answersOpen) return;
+          addToAlbumOpen || albumEdit || shareOpen || answersOpen || changesOpen) return;
       if (selected.size > 0) clearSelection();
     };
     window.addEventListener("keydown", onKey);
@@ -630,6 +657,13 @@ export default function Library({ info }: Props) {
           </div>
         )}
         <span className="spacer" />
+        {view === "albums" && share?.connected && (share.has_editors || share.new_conflicts > 0) && (
+          <button className="btn" onClick={() => setChangesOpen(true)}>
+            {syncJob !== null ? <RefreshCw size={18} aria-hidden="true" className="spin" /> : <Globe size={18} aria-hidden="true" />}
+            {" "}Changes from the website
+            {share.new_conflicts > 0 && <span className="count badge">{share.new_conflicts}</span>}
+          </button>
+        )}
         {view === "albums" && share?.connected && (
           <button className="btn" onClick={() => setAnswersOpen(true)}>
             <MessageSquareText size={18} aria-hidden="true" /> Answers from family
@@ -881,7 +915,7 @@ export default function Library({ info }: Props) {
         onView={(v) => goTo(v)}
         facets={facets}
         albumCount={albums?.length}
-        albumBadge={share?.new_answers}
+        albumBadge={(share?.new_answers ?? 0) + (share?.new_conflicts ?? 0) || undefined}
         backup={backupStatus}
         onAddFiles={addFiles}
         onAddFolder={addFolder}
@@ -995,6 +1029,18 @@ export default function Library({ info }: Props) {
           onChanged={refreshMeta}
           onOpenSettings={() => { setShareOpen(false); setSettingsFocus("share"); setSettingsOpen(true); }}
           onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {changesOpen && (
+        <WebChanges
+          canSync={!!share?.has_token}
+          syncing={syncJob !== null}
+          onSync={syncNow}
+          onChanged={() => { refreshMeta(); reloadPhotos(); }}
+          onPublishing={() => refreshMeta()}
+          onOpenPhoto={(photoId) => { setChangesOpen(false); void openPhoto({ photoId }); }}
+          onClose={() => setChangesOpen(false)}
         />
       )}
 

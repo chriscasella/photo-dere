@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, CircleAlert, FilePlus2, FolderPlus, Images, Map as MapIcon, Plus, Settings, Trash2, Users, CalendarDays,
+  Album as AlbumIcon, ChevronDown, CircleAlert, FilePlus2, FolderPlus, Images, Map as MapIcon, Plus, Settings, Trash2, Users, CalendarDays,
 } from "lucide-react";
 import { BACKUP_REMINDER_DAYS, daysAgo, type BackupStatus, type Facets } from "../api";
 
-export type View = "photos" | "people" | "years" | "map" | "needs" | "trash";
+export type View = "photos" | "albums" | "people" | "years" | "map" | "needs" | "trash";
 
 interface Props {
   view: View;
   onView: (view: View) => void;
   facets: Facets | null;
+  albumCount?: number;
+  albumBadge?: number; // new answers from family, and website changes that need a choice
   backup: BackupStatus | null;
   onAddFiles: () => void;
   onAddFolder: () => void;
@@ -19,13 +21,14 @@ interface Props {
 
 const NAV: { view: View; label: string; Icon: typeof Images }[] = [
   { view: "photos", label: "Photos", Icon: Images },
+  { view: "albums", label: "Albums", Icon: AlbumIcon },
   { view: "people", label: "People", Icon: Users },
   { view: "years", label: "Years", Icon: CalendarDays },
   { view: "map", label: "Map", Icon: MapIcon },
   { view: "needs", label: "Needs details", Icon: CircleAlert },
 ];
 
-export default function Sidebar({ view, onView, facets, backup, onAddFiles, onAddFolder, onOpenBackup, onOpenSettings }: Props) {
+export default function Sidebar({ view, onView, facets, albumCount, albumBadge, backup, onAddFiles, onAddFolder, onOpenBackup, onOpenSettings }: Props) {
   const [addOpen, setAddOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -49,6 +52,7 @@ export default function Sidebar({ view, onView, facets, backup, onAddFiles, onAd
   const counts: Partial<Record<View, number | undefined>> = facets
     ? {
         photos: facets.total,
+        albums: albumCount,
         people: facets.people.length,
         map: facets.total - facets.missing.place,
         needs: facets.missing.date,
@@ -85,7 +89,9 @@ export default function Sidebar({ view, onView, facets, backup, onAddFiles, onAd
       {NAV.map(({ view: v, label, Icon }) => (
         <button key={v} className="nav-item" aria-current={view === v ? "page" : undefined} onClick={() => onView(v)}>
           <Icon size={20} aria-hidden="true" /> {label}
-          {counts[v] !== undefined && counts[v]! > 0 && <span className="count">{counts[v]!.toLocaleString()}</span>}
+          {v === "albums" && !!albumBadge ? (
+            <span className="count badge" title={`${albumBadge} from family to look at`}>{albumBadge}</span>
+          ) : counts[v] !== undefined && counts[v]! > 0 && <span className="count">{counts[v]!.toLocaleString()}</span>}
         </button>
       ))}
       <div className="nav-sep" />

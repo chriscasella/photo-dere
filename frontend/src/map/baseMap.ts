@@ -2,10 +2,26 @@
  * The offline map: shapes bundled with the app (land, water, borders, roads),
  * cut into tiles in the browser with geojson-vt and drawn on canvas, plus town
  * names from the bundled place list. Nothing is fetched from the internet.
+ *
+ * Where the shapes and names come from is set once with setMapSource: the
+ * app's own server in the app, uploaded files on the family website.
  */
 import * as L from "leaflet";
 import GeoJSONVT, { type LegacyFeature } from "geojson-vt";
-import { mapApi } from "../api";
+import type { mapApi } from "../api";
+
+export type MapSource = Pick<typeof mapApi, "layer" | "labels">;
+let source: MapSource | null = null;
+
+export function setMapSource(s: MapSource) {
+  source = s;
+  layers.clear();
+}
+
+function mapSource(): MapSource {
+  if (!source) throw new Error("The map doesn't know where its shapes are.");
+  return source;
+}
 
 export type Palette = "light" | "dark";
 
@@ -54,20 +70,30 @@ const STYLES: LayerStyle[] = [
 ];
 
 const NAMES = [...new Set(STYLES.map((s) => s.name))];
-let indexes: Promise<Record<string, GeoJSONVT>> | null = null;
+/** Drawn as soon as they arrive; the rest fill in when they do. */
+const FIRST = ["land", "borders"];
+const layers = new Map<string, Promise<GeoJSONVT>>();
+const ready: Record<string, GeoJSONVT> = {};
+
+function loadLayer(name: string): Promise<GeoJSONVT> {
+  let p = layers.get(name);
+  if (!p) {
+    const src = mapSource();
+    p = src.layer(name).then(
+      (data) => (ready[name] = new GeoJSONVT(data, { maxZoom: 14, indexMaxZoom: 4, tolerance: 3, buffer: 32 })),
+      (e: Error) => {
+        layers.delete(name); // try again next time
+        throw e;
+      },
+    );
+    layers.set(name, p);
+  }
+  return p;
+}
 
 /** Load and index the map shapes once; every map in the app shares them. */
 export function loadShapes(): Promise<Record<string, GeoJSONVT>> {
-  indexes ??= Promise.all(
-    NAMES.map(async (name) => {
-      const data = await mapApi.layer(name);
-      return [name, new GeoJSONVT(data, { maxZoom: 14, indexMaxZoom: 4, tolerance: 3, buffer: 32 })] as const;
-    }),
-  ).then(Object.fromEntries, (e) => {
-    indexes = null; // try again next time
-    throw e;
-  });
-  return indexes;
+  return Promise.all(NAMES.map(loadLayer)).then(() => ({ ...ready }));
 }
 
 const EXTENT = 4096;
@@ -83,6 +109,7 @@ function drawFeature(ctx: CanvasRenderingContext2D, f: LegacyFeature, scale: num
 
 class ShapeLayer extends L.GridLayer {
   palette: Palette;
+  partial = false; // some tiles were drawn before every shape had arrived
 
   constructor(palette: Palette, options?: L.GridLayerOptions) {
     super(options);
@@ -96,8 +123,10 @@ class ShapeLayer extends L.GridLayer {
     canvas.width = size.x * dpr;
     canvas.height = size.y * dpr;
     const colors = COLORS[this.palette];
-    loadShapes().then(
-      (idx) => {
+    Promise.all(FIRST.map(loadLayer)).then(
+      () => {
+        const idx = ready;
+        if (NAMES.some((n) => !idx[n])) this.partial = true;
         const ctx = canvas.getContext("2d");
         if (!ctx) return done(undefined, canvas);
         const n = 2 ** coords.z;
@@ -150,7 +179,7 @@ function addLabels(map: L.Map) {
       const b = map.getBounds();
       const z = map.getZoom();
       try {
-        const { labels } = await mapApi.labels(
+        const { labels } = await mapSource().labels(
           Math.max(-180, b.getWest()), Math.max(-85, b.getSouth()), Math.min(180, b.getEast()), Math.min(85, b.getNorth()), Math.round(z),
         );
         if (mine !== seq || gone) return;
@@ -191,7 +220,13 @@ export function createBaseMap(el: HTMLElement, palette: Palette, options: L.MapO
     ...options,
   });
   map.getContainer().style.background = COLORS[palette].water;
-  new ShapeLayer(palette, { tileSize: 256, keepBuffer: 2, updateWhenZooming: false }).addTo(map);
+  const shapes = new ShapeLayer(palette, { tileSize: 256, keepBuffer: 2, updateWhenZooming: false }).addTo(map);
+  loadShapes().then(() => {
+    if (shapes.partial && map.hasLayer(shapes)) {
+      shapes.partial = false;
+      shapes.redraw();
+    }
+  }, () => undefined);
   addLabels(map);
   return map;
 }

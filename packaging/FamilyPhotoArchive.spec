@@ -11,6 +11,10 @@ datas = [
     (str(ROOT / "frontend" / "dist"), "frontend/dist"),
     (str(BACKEND / "app" / "migrations"), "app/migrations"),
     (str(BACKEND / "app" / "geodata"), "app/geodata"),
+    # The family website: its pages, look and script, and the Worker that guards it.
+    (str(BACKEND / "app" / "share" / "site"), "app/share/site"),
+    (str(BACKEND / "app" / "share" / "worker.js"), "app/share"),
+    (str(BACKEND / "app" / "share" / "d1_schema.sql"), "app/share"),
 ]
 # Offline AI models (see models/README.md). Missing ones just hide the feature.
 for model in sorted((ROOT / "models").glob("*.onnx")):

@@ -86,6 +86,7 @@ export interface PhotoDetail {
   width: number | null;
   height: number | null;
   imported_at: string;
+  albums?: { id: number; name: string }[];
 }
 
 export type PhotoUpdate = Partial<
@@ -124,10 +125,12 @@ export interface Filters {
   tag: number | null;
   decade: number | null;
   missing: Missing;
+  album: number | null; // inside one album
 }
 
-export const NO_FILTERS: Filters = { q: "", person: null, tag: null, decade: null, missing: "" };
+export const NO_FILTERS: Filters = { q: "", person: null, tag: null, decade: null, missing: "", album: null };
 
+/** Narrowing what's shown (an album isn't a filter: it's where you are). */
 export const hasFilters = (f: Filters) =>
   !!(f.q.trim() || f.person !== null || f.tag !== null || f.decade !== null || f.missing);
 
@@ -150,6 +153,7 @@ function photoQuery(sort: SortOrder, f: Filters) {
   if (f.tag !== null) params.set("tag", String(f.tag));
   if (f.decade !== null) params.set("decade", String(f.decade));
   if (f.missing) params.set("missing", f.missing);
+  if (f.album !== null) params.set("album", String(f.album));
   return params.toString();
 }
 
@@ -686,4 +690,147 @@ export function placeWhy(why: PlaceWhy, place: string): string {
     case "look":
       return `Looks like photos taken at ${place}`;
   }
+}
+
+// --- Albums ------------------------------------------------------------------------
+
+export type AlbumRole = "viewer" | "editor";
+
+export interface AlbumPerson {
+  email: string;
+  name: string;
+  role?: AlbumRole; // "viewer" when missing
+}
+
+export interface Album {
+  id: number;
+  name: string;
+  description: string;
+  count: number;
+  cover: Cover | null;
+  people: number; // how many people it's shared with
+  editors: number; // how many of them may change it on the website
+  created_at: string;
+  updated_at: string;
+  shared_with?: AlbumPerson[]; // only when fetched on its own
+}
+
+export const albumsApi = {
+  list: () => request<{ albums: Album[] }>("GET", "/api/albums"),
+  get: (id: number) => request<Album>("GET", `/api/albums/${id}`),
+  create: (name: string, photoIds: number[] = [], description = "") =>
+    request<Album>("POST", "/api/albums", { name, description, photo_ids: photoIds }),
+  update: (id: number, changes: { name?: string; description?: string; cover_photo_id?: number }) =>
+    request<Album>("PATCH", `/api/albums/${id}`, changes),
+  remove: (id: number) => request<{ ok: boolean }>("DELETE", `/api/albums/${id}`),
+  changePhotos: (id: number, add: number[], remove: number[] = []) =>
+    request<{ added: number; removed: number; album: Album }>("POST", `/api/albums/${id}/photos`, { add, remove }),
+  setPeople: (id: number, people: AlbumPerson[]) => request<Album>("PUT", `/api/albums/${id}/people`, { people }),
+  knownPeople: () => request<{ people: AlbumPerson[] }>("GET", "/api/albums-people"),
+};
+
+// --- Sharing albums online ------------------------------------------------------------
+
+export type ShareState = "online" | "changed" | "publishing" | "not_published" | "removing";
+
+export interface ShareAlbumState {
+  state: ShareState;
+  url: string | null;
+  published_at: string | null;
+  photo_count: number;
+  people: number;
+  include_originals: boolean;
+}
+
+export interface ShareStatus {
+  connected: boolean; // the website exists
+  has_token: boolean; // this computer can change it
+  url: string | null;
+  title: string | null;
+  owners: string[];
+  account: string | null;
+  address_created_at: string | null; // when Cloudflare made the workers.dev address
+  check_on_open: boolean;
+  publishing: boolean;
+  albums: Record<string, ShareAlbumState>;
+  new_answers: number;
+  new_conflicts: number; // website changes waiting for a choice
+  has_editors: boolean; // someone can change albums on the website
+  synced_at: string | null;
+  uploads: "ok" | "not_enabled" | "no_permission" | "error" | "unknown"; // can editors add photos (R2)?
+  job: { id: number; type: string } | null;
+  token_url: string;
+}
+
+export interface WebConflict {
+  id: number;
+  status: "new" | "used_web" | "kept_archive";
+  reason: "changed" | "unreadable";
+  field: string; // title, description, date_text, place, or upload (a photo that couldn't be opened)
+  label: string;
+  web: string;
+  archive: string;
+  from: string;
+  email: string;
+  album: { id: number; name: string } | null;
+  photo: { id: number; v: string; title: string } | null;
+  created_at: string;
+}
+
+export interface FamilyAnswer {
+  id: number;
+  status: "new" | "used" | "dismissed";
+  from: string;
+  email: string;
+  album: { id: number; name: string } | null;
+  photo: { id: number; v: string; title: string; trashed: boolean } | null;
+  who: string;
+  when: string;
+  place: string;
+  story: string;
+  created_at: string;
+}
+
+export const shareApi = {
+  status: () => request<ShareStatus>("GET", "/api/share"),
+  setup: (title: string, owners: string[], token?: string) =>
+    request<{ job_id: number }>("POST", "/api/share/setup", { token: token || null, title, owners }),
+  update: (changes: { title?: string; owners?: string[]; check_on_open?: boolean }) =>
+    request<ShareStatus & { job_id: number | null }>("PATCH", "/api/share", changes),
+  disconnect: (deleteSite: boolean) =>
+    request<{ job_id: number | null }>("DELETE", `/api/share?delete_site=${deleteSite}&forget_token=true`),
+  publishAll: () => request<{ job_id: number }>("POST", "/api/share/publish"),
+  estimate: (albumId: number, includeOriginals: boolean) =>
+    request<{ photos: number; bytes: number }>("GET", `/api/albums/${albumId}/share-estimate?include_originals=${includeOriginals}`),
+  publish: (albumId: number, includeOriginals: boolean) =>
+    request<{ job_id: number }>("POST", `/api/albums/${albumId}/publish`, { include_originals: includeOriginals }),
+  unpublish: (albumId: number) => request<{ job_id: number | null }>("POST", `/api/albums/${albumId}/unpublish`),
+  fetchAnswers: () => request<{ new: number; waiting: number }>("POST", "/api/share/answers/fetch"),
+  answers: () => request<{ answers: FamilyAnswer[] }>("GET", "/api/share/answers"),
+  markAnswer: (id: number, status: FamilyAnswer["status"]) =>
+    request<{ ok: boolean }>("POST", `/api/share/answers/${id}`, { status }),
+  sync: () => request<{ job_id: number }>("POST", "/api/share/sync"),
+  conflicts: () => request<{ conflicts: WebConflict[] }>("GET", "/api/share/conflicts"),
+  resolveConflict: (id: number, use: "web" | "archive") =>
+    request<{ ok: boolean; job_id: number | null }>("POST", `/api/share/conflicts/${id}`, { use }),
+  checkUploads: () => request<{ uploads: ShareStatus["uploads"]; job_id: number | null }>("POST", "/api/share/uploads/check"),
+};
+
+export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove", "share_sync"];
+
+/** A brand-new workers.dev address needs a while before browsers can open it. */
+export const NEW_ADDRESS_NOTE =
+  "This website address is brand new. Cloudflare can take a while to get it ready: until then the link may show " +
+  "a \u201csecure connection\u201d error. Try again in a little while.";
+
+export function addressIsNew(s: ShareStatus | null): boolean {
+  const t = s?.address_created_at ? Date.parse(s.address_created_at) : NaN;
+  return !Number.isNaN(t) && Date.now() - t < 24 * 3600 * 1000;
+}
+
+/** "3.4 MB", "820 KB": sizes of uploads, which are smaller than downloads. */
+export function megabytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.max(1, Math.round(bytes / 1e6)).toLocaleString()} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3)).toLocaleString()} KB`;
 }

@@ -134,7 +134,7 @@ svg.lucide { flex: none; }
 .actions.end { justify-content: flex-end; margin-top: 1.5rem; align-items: center; }
 
 /* Form controls */
-input[type="text"], input[type="search"], input[type="number"], input:not([type]), textarea {
+input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="number"], input:not([type]), textarea {
   font: inherit; width: 100%; min-height: 44px; padding: 0.55rem 0.85rem;
   border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--text);
   transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
@@ -309,9 +309,10 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 
 /* Floating bar: what you can do with the selected photos */
 .selection-bar {
-  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 6;
+  position: absolute; left: 50%; bottom: 22px; translate: -50% 0; z-index: 6;
   display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; padding: 6px; border-radius: 30px;
-  background: #1a1d22; color: #eef0f3; box-shadow: 0 12px 32px rgba(20, 24, 30, 0.3); max-width: calc(100% - 32px);
+  background: #1a1d22; color: #eef0f3; box-shadow: 0 12px 32px rgba(20, 24, 30, 0.3);
+  width: max-content; max-width: calc(100% - 32px); /* left: 50% would otherwise cap it at half the width */
   animation: rise 0.16s ease-out;
 }
 :root[data-theme="dark"] .selection-bar { background: #2e333b; }
@@ -333,6 +334,70 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 .cover-card > span { color: var(--muted); font-size: 0.88rem; margin-top: -0.3rem; }
 .decade-label { font-size: 2rem; font-weight: 750; color: #fff; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); position: absolute; left: 0.9rem; bottom: 0.6rem; }
 .cover-img.decade { position: relative; aspect-ratio: 4 / 3; }
+/* Albums */
+.cover-img.album { position: relative; aspect-ratio: 4 / 3; }
+.cover-card.new-album .cover-img { background: var(--surface); border: 2px dashed var(--border-strong); color: var(--accent); }
+.cover-card.new-album:hover .cover-img { border-color: var(--accent); background: var(--accent-soft); }
+.album-badge {
+  position: absolute; left: 0.5rem; bottom: 0.5rem; display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 650;
+  background: rgba(15, 17, 20, 0.72); color: #fff; backdrop-filter: blur(4px);
+}
+.topbar h1.album-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50vw; }
+.note.album-about { color: var(--text-2); font-size: 1rem; white-space: pre-line; }
+.btn .count.badge, .nav-item .count.badge { color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 0 0.45rem; font-weight: 700; min-width: 1.4rem; text-align: center; font-size: 0.82rem; }
+.btn.online { color: var(--ok); border-color: var(--ok); }
+.spin { animation: spin 0.9s linear infinite; }
+
+/* Sharing online */
+.share-steps { margin: 0.8rem 0 0; padding-left: 1.4rem; display: grid; gap: 0.9rem; }
+.share-steps li { padding-left: 0.2rem; }
+.share-steps li::marker { font-weight: 700; color: var(--accent); }
+.share-steps a { display: inline-flex; align-items: center; gap: 0.25rem; }
+.share-steps .field:first-of-type { margin-top: 0.6rem; }
+.share-settings .facts a { word-break: break-all; }
+.modal.share-dialog { max-width: 660px; }
+.share-state { display: flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0; padding: 0.6rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); font-weight: 600; }
+.share-state.online { background: var(--ok-soft); color: var(--ok); }
+.share-state.changed { background: var(--accent-soft); color: var(--accent-ink); }
+.share-state .muted { font-weight: 500; }
+.people-list { list-style: none; margin: 0 0 0.6rem; padding: 0; display: grid; gap: 0.35rem; max-height: 30vh; overflow-y: auto; overflow-x: hidden; }
+.people-list li { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.4rem 0.4rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
+.people-list li > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 0.6rem; align-items: baseline; }
+.people-list li > span .muted { font-size: 0.9rem; overflow-wrap: anywhere; }
+.person-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; gap: 0.5rem; }
+.modal .role-select { width: auto; flex: none; min-width: 0; }
+.share-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1.1rem; padding: 0.7rem 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
+.share-link a { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
+.share-dialog .actions .spacer { flex: 1; }
+.modal.answers-dialog { max-width: 760px; }
+.answers-head { display: flex; align-items: center; gap: 0.8rem; }
+.answers-head h2 { margin: 0; }
+.answers-empty { display: grid; justify-items: center; text-align: center; gap: 0.4rem; color: var(--muted); padding: 2rem 1rem 1rem; }
+.answer-list { list-style: none; margin: 1rem 0 0; padding: 0; display: grid; gap: 0.8rem; }
+.answer-card { display: grid; grid-template-columns: 120px 1fr; gap: 1rem; padding: 0.9rem; border-radius: var(--radius); background: var(--surface-2); }
+.answer-thumb { padding: 0; border: none; border-radius: 10px; overflow: hidden; background: var(--tile-bg); width: 120px; height: 120px; cursor: pointer; display: grid; place-items: center; }
+.answer-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.answer-thumb:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.answer-thumb.missing { cursor: default; color: var(--muted); font-size: 0.85rem; text-align: center; padding: 0.5rem; }
+.answer-from { margin: 0 0 0.4rem; }
+.answer-fields { margin: 0; display: grid; gap: 0.45rem; }
+.answer-field { display: grid; grid-template-columns: 4.2rem 1fr auto; gap: 0.6rem; align-items: start; }
+.answer-field dt { font-weight: 600; color: var(--muted); padding-top: 0.15rem; }
+.answer-field dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; padding-top: 0.15rem; }
+.answer-field dd.answer-action { padding-top: 0; }
+.answer-action .ok { display: inline-flex; align-items: center; gap: 0.25rem; font-weight: 600; font-size: 0.9rem; padding: 0.3rem 0; }
+.answer-card .actions { margin-top: 0.7rem; justify-content: flex-end; }
+/* Buttons on a tinted card stand out from it. */
+.answer-card .btn:not(.primary), .share-link .btn, .people-list .btn { background: var(--surface); }
+.answer-card .btn:not(.primary):hover:not(:disabled), .share-link .btn:hover:not(:disabled), .people-list .btn:hover { background: var(--border); }
+.album-choices { max-height: 46vh; overflow-y: auto; padding: 2px; }
+.album-choices .choice { align-items: center; }
+.album-choices .choice input[type="radio"] { margin-top: 0; }
+.album-choices .choice input[type="text"] { margin-top: 0.4rem; width: 100%; height: auto; }
+.album-choices .choice > span:last-child { flex: 1; min-width: 0; }
+.album-choice-thumb { width: 56px; height: 42px; border-radius: 8px; overflow: hidden; background: var(--tile-bg); display: grid; place-items: center; color: var(--accent); flex: none; }
+.album-choice-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cover-img.decade::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgba(0,0,0,0.5), transparent 55%); }
 .cover-img.decade .decade-label { z-index: 1; }
 
@@ -353,7 +418,7 @@ input[type="range"] { width: 120px; accent-color: var(--accent); }
 
 /* Toast */
 .toast {
-  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); z-index: 38;
+  position: fixed; bottom: 1.5rem; left: 50%; translate: -50% 0; z-index: 38;
   display: flex; align-items: center; gap: 0.7rem; padding: 0.5rem 0.5rem 0.5rem 1.15rem;
   background: #1f2329; color: #fff; border-radius: 26px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
   font-weight: 600; max-width: calc(100% - 3rem); animation: rise 0.16s ease-out;

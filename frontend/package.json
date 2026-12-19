@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/build-site-map.mjs",
+    "build:site-map": "node scripts/build-site-map.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

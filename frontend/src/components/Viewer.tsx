@@ -24,6 +24,7 @@ import CompareView from "./CompareView";
 import DetailsPanel from "./DetailsPanel";
 import Editor, { type Tool } from "./Editor";
 import MenuButton, { type MenuItem } from "./MenuButton";
+import SendToFamilyDialog from "./SendToFamilyDialog";
 
 interface Props {
   photos: PhotoSummary[];
@@ -95,6 +96,7 @@ export default function Viewer(props: Props) {
   // An AI result that's just been made: keep it, try again or discard it.
   const [fresh, setFresh] = useState<{ versionId: number; request: AiRequest } | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [sending, setSending] = useState<Version | null>(null); // to an album on someone's family website
 
   useEffect(() => {
     aiApi.status().then(setAi, () => setAi(null));
@@ -297,6 +299,7 @@ export default function Viewer(props: Props) {
     menu.push({ label: comparing ? "Stop comparing" : before && before.id !== 0 ? "Compare with before" : "Compare with the original", onSelect: () => setComparing((c) => !c) });
     menu.push({ label: "Remove this version", onSelect: () => removeVersion(current) });
   }
+  if (current) menu.push({ label: "Send to a family album…", disabled: busy, onSelect: () => setSending(current) });
   menu.push({ label: "Delete photo…", danger: true, separatorBefore: menu.length > 0, disabled: busy, onSelect: () => props.onDelete(photo.id) });
 
   const src = viewing === null ? null : versionPreviewUrl(photo.id, viewing);
@@ -432,6 +435,8 @@ export default function Viewer(props: Props) {
         <DetailsPanel photoId={photo.id} position={`Photo ${index + 1} of ${photos.length.toLocaleString()}`}
                       facets={props.facets} reloadKey={props.reloadKey} onSaved={props.onSaved} />
       )}
+
+      {sending && <SendToFamilyDialog photoId={photo.id} version={sending} onClose={() => setSending(null)} />}
 
       {editing && (
         <Editor

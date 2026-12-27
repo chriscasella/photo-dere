@@ -479,30 +479,37 @@ def _faces_rows(conn: sqlite3.Connection, face_ids: Iterable[int]) -> list[sqlit
 def name_faces(archive: Archive, face_ids: list[int], name: str, rejected_ids: Iterable[int] = ()) -> list[int]:
     """Say these faces are `name` (and, optionally, that those aren't).
     Returns the photos whose people changed, for their sidecars."""
+    with archive.db() as conn:
+        return name_faces_in(conn, face_ids, name, rejected_ids)
+
+
+def name_faces_in(conn: sqlite3.Connection, face_ids: Iterable[int], name: str, rejected_ids: Iterable[int] = (),
+                  batch_id: str | None = None) -> list[int]:
+    """name_faces inside a transaction already open (say, a sync from the
+    family website, whose history batch credits the editor)."""
     name = " ".join(name.split())
     if not name:
         raise ValueError("Type the person's name.")
-    with archive.db() as conn:
-        rows = _faces_rows(conn, face_ids)
-        # One face per person per photo: the first one asked for wins.
-        by_photo: dict[int, int] = {}
-        for r in rows:
-            by_photo.setdefault(r["photo_id"], r["id"])
-        changed = metadata.apply_edit(conn, sorted(by_photo), add={"people": [name]}) if by_photo else []
-        person = conn.execute("SELECT id FROM persons WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
-        if person is None:
-            return changed
-        pid = person[0]
-        for photo, face in by_photo.items():
-            conn.execute("UPDATE face_tags SET person_id = NULL, confirmed = 0 "
-                         "WHERE photo_id = ? AND person_id = ? AND id != ?", (photo, pid, face))
-            conn.execute("UPDATE face_tags SET person_id = ?, confirmed = 1, ignored = 0 WHERE id = ?", (pid, face))
-            conn.execute("DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?", (face, pid))
-        for r in _faces_rows(conn, rejected_ids):
-            if r["person_id"] is None:
-                conn.execute("INSERT OR IGNORE INTO face_rejections (face_id, person_id) VALUES (?, ?)", (r["id"], pid))
-        if conn.execute("SELECT cover_face_id FROM persons WHERE id = ?", (pid,)).fetchone()[0] is None and by_photo:
-            conn.execute("UPDATE persons SET cover_face_id = ? WHERE id = ?", (next(iter(by_photo.values())), pid))
+    rows = _faces_rows(conn, face_ids)
+    # One face per person per photo: the first one asked for wins.
+    by_photo: dict[int, int] = {}
+    for r in rows:
+        by_photo.setdefault(r["photo_id"], r["id"])
+    changed = metadata.apply_edit(conn, sorted(by_photo), add={"people": [name]}, batch_id=batch_id) if by_photo else []
+    person = conn.execute("SELECT id FROM persons WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
+    if person is None:
+        return changed
+    pid = person[0]
+    for photo, face in by_photo.items():
+        conn.execute("UPDATE face_tags SET person_id = NULL, confirmed = 0 "
+                     "WHERE photo_id = ? AND person_id = ? AND id != ?", (photo, pid, face))
+        conn.execute("UPDATE face_tags SET person_id = ?, confirmed = 1, ignored = 0 WHERE id = ?", (pid, face))
+        conn.execute("DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?", (face, pid))
+    for r in _faces_rows(conn, rejected_ids):
+        if r["person_id"] is None:
+            conn.execute("INSERT OR IGNORE INTO face_rejections (face_id, person_id) VALUES (?, ?)", (r["id"], pid))
+    if conn.execute("SELECT cover_face_id FROM persons WHERE id = ?", (pid,)).fetchone()[0] is None and by_photo:
+        conn.execute("UPDATE persons SET cover_face_id = ? WHERE id = ?", (next(iter(by_photo.values())), pid))
     return changed
 
 

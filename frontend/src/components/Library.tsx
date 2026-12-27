@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Album as AlbumIcon, ArrowLeft, CalendarDays, Download, Ellipsis, FolderPlus, Globe, ImageMinus, ImageUp, MapPin, MessageSquareText, RefreshCw,
-  Search, Tag, Trash2, Undo2, UserPlus, X,
+  Search, Tag, Trash2, Undo2, UserPlus, Users, X,
 } from "lucide-react";
 import {
   albumsApi,
@@ -44,6 +44,7 @@ import Notifications, { describe, isQuiet, photoName, targetOf, type OpenTarget 
 import PhotoGrid, { type Grouping } from "./PhotoGrid";
 import RestoreDialog from "./RestoreDialog";
 import ShareAlbumDialog from "./ShareAlbumDialog";
+import SharedWithMe from "./SharedWithMe";
 import SettingsDialog from "./SettingsDialog";
 import Sidebar, { type View } from "./Sidebar";
 import MenuButton from "./MenuButton";
@@ -100,6 +101,7 @@ export default function Library({ info }: Props) {
   const [shareOpen, setShareOpen] = useState(false);
   const [answersOpen, setAnswersOpen] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [sharedWithMeOpen, setSharedWithMeOpen] = useState(false);
   const [syncJob, setSyncJob] = useState<number | null>(null);
   const autoSync = useRef(true); // stops after a failed sync (offline, say) until the next manual one
   const [settingsFocus, setSettingsFocus] = useState<"share" | undefined>(undefined);
@@ -252,7 +254,7 @@ export default function Library({ info }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || viewer || bulk || exportOpen || settingsOpen || safetyOpen || restoreOpen ||
-          addToAlbumOpen || albumEdit || shareOpen || answersOpen || changesOpen) return;
+          addToAlbumOpen || albumEdit || shareOpen || answersOpen || changesOpen || sharedWithMeOpen) return;
       if (selected.size > 0) clearSelection();
     };
     window.addEventListener("keydown", onKey);
@@ -657,6 +659,11 @@ export default function Library({ info }: Props) {
           </div>
         )}
         <span className="spacer" />
+        {view === "albums" && (
+          <button className="btn" onClick={() => setSharedWithMeOpen(true)}>
+            <Users size={18} aria-hidden="true" /> Shared with me
+          </button>
+        )}
         {view === "albums" && share?.connected && (share.has_editors || share.new_conflicts > 0) && (
           <button className="btn" onClick={() => setChangesOpen(true)}>
             {syncJob !== null ? <RefreshCw size={18} aria-hidden="true" className="spin" /> : <Globe size={18} aria-hidden="true" />}
@@ -1032,6 +1039,20 @@ export default function Library({ info }: Props) {
         />
       )}
 
+      {sharedWithMeOpen && (
+        <SharedWithMe
+          onCopied={() => { refreshMeta(); reloadPhotos(); }}
+          onOpenAlbum={(id) => {
+            setSharedWithMeOpen(false);
+            void albumsApi.list().then((r) => {
+              setAlbums(r.albums);
+              const found = r.albums.find((a) => a.id === id);
+              if (found) openAlbum(found);
+            });
+          }}
+          onClose={() => setSharedWithMeOpen(false)}
+        />
+      )}
       {changesOpen && (
         <WebChanges
           canSync={!!share?.has_token}

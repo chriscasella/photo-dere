@@ -18,8 +18,11 @@ from ..paths import user_data_dir
 ENTROPY = b"FamilyPhotoArchive/share-token/1"
 
 
-def token_path() -> Path:
-    return user_data_dir() / "share-token.bin"
+TOKEN = "share-token"
+
+
+def secret_path(name: str = TOKEN) -> Path:
+    return user_data_dir() / f"{name}.bin"
 
 
 class _Blob(ctypes.Structure):
@@ -59,21 +62,21 @@ def _unprotect(data: bytes) -> bytes:
     raise OSError("The saved Cloudflare token isn't readable.")
 
 
-def save(token: str) -> None:
-    path = token_path()
+def save(token: str, name: str = TOKEN) -> None:
+    path = secret_path(name)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(_protect(token.strip().encode()))
     os.replace(tmp, path)
 
 
-def load() -> str | None:
+def load(name: str = TOKEN) -> str | None:
     try:
-        return _unprotect(token_path().read_bytes()).decode()
+        return _unprotect(secret_path(name).read_bytes()).decode()
     except FileNotFoundError:
         return None
     except OSError:
         return None
 
 
-def forget() -> None:
-    token_path().unlink(missing_ok=True)
+def forget(name: str = TOKEN) -> None:
+    secret_path(name).unlink(missing_ok=True)

@@ -616,7 +616,7 @@ async function homePage(root) {
     )));
   // Every album's photos, to search and map them all at once. A photo in two albums shows once.
   const photos = Promise.all(me.albums.map((a) => getJson(`/albums/${a.slug}/album.json`).then(
-    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers, editable: !!d.editable })),
+    (d) => d.photos.map((p) => ({ ...p, album: a.slug, albumName: a.name, answers: !!d.answers, editable: !!d.editable, canUpload: !!d.canUpload })),
     () => [],
   ))).then((lists) => {
     const seen = new Set();
@@ -643,7 +643,7 @@ function albumPage(root, data) {
   getJson("/api/albums").then((me) => { who.textContent = me.email || ""; who.title = me.email || ""; }, () => {});
   const head = siteHead(data.title, "");
   head.querySelector(".spacer").after(who);
-  const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable }));
+  const mark = (d, editable) => d.photos.map((p) => ({ ...p, album: album.slug, albumName: album.name, answers: !!d.answers, editable, canUpload: editable && !!d.canUpload }));
   let canUpload = false;
   // The page holds the album as it was put online; editors' changes since come from the website.
   const photos = getJson(`/albums/${album.slug}/album.json`).then((d) => {
@@ -676,7 +676,7 @@ function albumPage(root, data) {
 
 const CHANGE_TEXT = {
   title: "Title saved", description: "Story saved", date_text: "Date saved", place: "Place saved",
-  people_add: "Person added", people_remove: "Person taken off",
+  people_add: "Person added", people_remove: "Person taken off", face_name: "Name saved",
 };
 
 const roundSpot = (n) => Math.round(n * 100) / 100; // about a kilometre, like the rest of the website
@@ -700,13 +700,21 @@ function applyChange(p, field, value) {
     p.people = [...(p.people || []), value];
   } else if (field === "people_remove") {
     p.people = (p.people || []).filter((n) => n.toLowerCase() !== value.toLowerCase());
+    // Taking someone off a photo un-names their face in it, as in the app.
+    for (const f of p.faces || []) if (f.name && f.name.toLowerCase() === value.toLowerCase()) f.name = null;
+  } else if (field === "face_name") {
+    const v = JSON.parse(value);
+    const face = (p.faces || []).find((f) => f.id === v.face);
+    if (face) face.name = v.name;
+    if (!(p.people || []).some((n) => n.toLowerCase() === v.name.toLowerCase())) p.people = [...(p.people || []), v.name];
   }
   p._text = undefined;
 }
 
 const snapshot = (p) => ({
   title: p.title, story: p.story, date: p.date, dateAbout: p.dateAbout, year: p.year, place: p.place,
-  lat: p.lat, lon: p.lon, people: [...(p.people || [])], pending: p.pending, mine: p.mine,
+  lat: p.lat, lon: p.lon, people: [...(p.people || [])], faces: (p.faces || []).map((f) => ({ ...f })),
+  pending: p.pending, mine: p.mine,
 });
 
 async function sendChange(p, field, value, base) {
@@ -904,6 +912,101 @@ function addPhotos(album, files, onAdded) {
   })();
 }
 
+// --- A restored or colorized version of a photo (editors) ---------------------------------
+
+const VERSION_TEXT = { restore: "Restored", colorize: "Colorized", cleanup: "Cleaned-up", upscale: "Enlarged", edit: "Edited" };
+
+/** Choose a picture made in another program and send it as a new version of this photo. */
+function addVersion(p, onDone) {
+  let file = null;
+  let busy = false;
+  const status = h("p", { className: "edit-status", role: "status" });
+  const now = h("div", { className: "version-shot" });
+  const bar = h("progress", { max: 1, value: 0, hidden: true });
+  const send = h("button", { className: "btn primary", disabled: true }, "Add This Version");
+  const say = (text, cls = "muted") => { status.className = `edit-status ${cls}`; status.textContent = text; };
+  const done = () => {
+    if (busy) return;
+    box.remove();
+    window.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(); } };
+  const empty = () => fill(now, icon("images"), h("span", {}, "No picture chosen yet"));
+  const input = h("input", {
+    type: "file", accept: "image/jpeg,image/png,image/tiff,image/webp,image/bmp", hidden: true, "aria-label": "The new version",
+    onchange: async () => {
+      const chosen = input.files[0];
+      input.value = "";
+      if (!chosen) return;
+      file = chosen;
+      send.disabled = true;
+      empty();
+      if (!fileType(file)) return say("The family archive can't read this kind of file. Save it as a JPEG or PNG first.", "bad");
+      if (file.size > 100 * 1024 * 1024) return say("Too big to add here (the most is 100 MB).", "bad");
+      try {
+        const { blob } = await webCopy(file, 800);
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (file !== chosen) return; // another one was picked meanwhile
+        fill(now, h("img", { src: data, alt: "The new version" }));
+        send.disabled = false;
+        say("Check it's the same photo, then add it.");
+      } catch {
+        say("This browser can't open that picture. Save it as a JPEG first.", "bad");
+      }
+    },
+  });
+  const kinds = [["restore", "Restored"], ["colorize", "Colorized"], ["edit", "Edited by hand"]];
+  const kind = h("select", { "aria-label": "What was done to it" }, kinds.map(([v, t]) => h("option", { value: v }, t)));
+  const choose = h("button", { className: "btn", onclick: () => input.click() }, "Choose a Picture…");
+  send.addEventListener("click", async () => {
+    busy = true;
+    send.disabled = choose.disabled = true;
+    bar.hidden = false;
+    say("Sending…");
+    const base = `/api/albums/${p.album}/uploads`;
+    let sent = null;
+    try {
+      sent = await sendFile("POST", base, file, {
+        "Content-Type": fileType(file), "X-File-Name": encodeURIComponent(file.name), "X-Version-Of": p.id, "X-Version-Kind": kind.value,
+      }, (f) => { bar.value = f * 0.8; });
+      const small = await webCopy(file, 400);
+      await sendFile("PUT", `${base}/${sent.id}/t.jpg`, small.blob, { "Content-Type": "image/jpeg" });
+      const big = await webCopy(file, 2048);
+      await sendFile("PUT", `${base}/${sent.id}/p.jpg`, big.blob, { "Content-Type": "image/jpeg", "X-Width": big.w, "X-Height": big.h });
+    } catch (e) {
+      if (sent) await getJson(`${base}/${sent.id}`, { method: "DELETE" }).catch(() => undefined); // not half a version
+      busy = false;
+      bar.hidden = true;
+      send.disabled = choose.disabled = false;
+      say(e.message, "bad");
+      return;
+    }
+    busy = false;
+    done();
+    onDone(sent.id).catch((e) => toast(e.message));
+  });
+  const box = h("div", { className: "picker", role: "dialog", "aria-modal": "true", "aria-label": "Add a restored version" },
+    h("div", { className: "picker-card version-card" },
+      h("div", { className: "picker-head" },
+        h("div", {}, h("h2", {}, "Add a Restored Version"),
+          h("p", { className: "muted" }, "It shows in place of this photo. The original scan is kept, and can be shown again.")),
+        h("button", { className: "btn icon ghost small", "aria-label": "Close", onclick: done }, icon("x", "sm"))),
+      h("div", { className: "version-pair" },
+        h("figure", {}, h("div", { className: "version-shot" }, h("img", { src: p.src, alt: "The photo now" })), h("figcaption", {}, "Now")),
+        h("figure", {}, now, h("figcaption", {}, "New version"))),
+      h("div", { className: "version-row" }, choose, input, h("label", {}, "It was ", kind)),
+      bar, status,
+      h("div", { className: "actions" }, h("button", { className: "btn", onclick: done }, "Cancel"), send)));
+  empty();
+  document.body.append(box);
+  window.addEventListener("keydown", onKey, true);
+}
+
 // --- Looking at one photo ---------------------------------------------------------------
 
 function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, restored }) {
@@ -911,6 +1014,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
   let index = null;
   let comparing = false;
   let showDetails = true; // on phones the details sit under the photo
+  let namingFace = null; // the face someone is saying who it is
   let el = null;
   let touchX = null;
 
@@ -963,9 +1067,13 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
     rows.push(h("h2", {}, p.title || "Untitled photo"));
     if (p.date) rows.push(h("div", { className: "row-field" }, icon("date"), h("div", {}, h("p", {}, p.date), p.dateAbout && h("p", { className: "muted" }, p.dateAbout))));
     if (p.place) rows.push(h("div", { className: "row-field" }, icon("place"), h("p", {}, p.place)));
-    if (p.people.length) {
+    rows.push(facesRow(p));
+    const onFaces = new Set((p.faces || []).filter((f) => f.name).map((f) => f.name.toLowerCase()));
+    const others = (p.people || []).filter((n) => !onFaces.has(n.toLowerCase()));
+    if (others.length) {
       rows.push(h("div", { className: "row-field" }, icon("people"),
-        h("ul", { className: "chips", "aria-label": "People" }, p.people.map((n) => h("li", { className: "chip" }, n)))));
+        h("ul", { className: "chips", "aria-label": onFaces.size ? "Also in it" : "People" },
+          others.map((n) => h("li", { className: "chip" }, n)))));
     }
     if (p.story) rows.push(h("div", {}, h("h3", {}, "Story"), h("p", { className: "story" }, p.story)));
     if (showAlbum && p.album) {
@@ -979,6 +1087,80 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
     }
     if (p.answers && !p.uploaded) rows.push(askForm(p));
     return h("aside", { className: "details", "aria-label": "About this photo" }, rows);
+  }
+
+  /** The faces found in the photo, left to right, each with its name or
+   * "Who is this?". Editors' names go in like any change; anyone who can send
+   * answers sends theirs to whoever shared the album. */
+  function facesRow(p, status) {
+    const faces = p.faces || [];
+    if (!faces.length) return null;
+    const canName = p.editable || (p.answers && !p.uploaded);
+    status ??= h("p", { className: "edit-status", role: "status" });
+    const naming = faces.findIndex((f) => f.id === namingFace && !f.name);
+    const where = (i) => faces.length === 1 ? "this face" : `face ${i + 1} from the left`;
+    const tile = (f, i) => {
+      const pic = h("img", { src: f.src, alt: "", loading: "lazy" });
+      if (f.name) return h("li", { className: "face named" }, pic, h("span", { className: "face-name" }, f.name));
+      if (f.told) return h("li", { className: "face" }, pic, h("span", { className: "face-name muted" }, `${f.told}? (sent)`));
+      if (!canName) return h("li", { className: "face" }, pic, h("span", { className: "face-name muted" }, "Unknown"));
+      return h("li", { className: `face${i === naming ? " naming" : ""}` },
+        h("button", {
+          className: "face-ask", type: "button", "aria-label": `Who is this? (${where(i)})`, "aria-expanded": String(i === naming),
+          onclick: () => { namingFace = i === naming ? null : f.id; refreshDetails(".face-input"); },
+        }, pic, h("span", { className: "face-name" }, "Who is this?")));
+    };
+
+    let form = null;
+    if (naming >= 0) {
+      const f = faces[naming];
+      const input = h("input", {
+        type: "text", className: "face-input", maxLength: 120, placeholder: "Their name", autocomplete: "off",
+        "aria-label": `Who is ${where(naming)}?`, list: "face-names",
+        onkeydown: (e) => {
+          if (e.key === "Enter") { e.preventDefault(); void give(); }
+          if (e.key === "Escape") { e.stopPropagation(); namingFace = null; refreshDetails(); }
+        },
+      });
+      const give = async () => {
+        const name = input.value.replace(/\s+/g, " ").trim();
+        if (!name) return;
+        if (p.editable) {
+          await save(p, "face_name", { face: f.id, name }, "", () => { namingFace = null; refreshDetails(); }, status);
+          return;
+        }
+        status.className = "edit-status muted";
+        status.textContent = "Sending…";
+        try {
+          await getJson("/api/answers", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ album: p.album, photo: p.id, who: `${name} (${where(naming)})` }),
+          });
+        } catch (e) {
+          status.className = "edit-status bad";
+          status.textContent = e.message;
+          return;
+        }
+        f.told = name;
+        namingFace = null;
+        refreshDetails();
+        toast("Thank you! It's been sent to whoever shared this album.");
+      };
+      form = h("div", { className: "face-form" },
+        h("label", { className: "muted" }, faces.length === 1 ? "Who is this?" : `Who is ${where(naming)}?`),
+        h("div", { className: "person-add" }, input,
+          h("button", { className: "btn small primary", type: "button", onclick: () => void give() }, p.editable ? "Save" : "Send"),
+          h("button", { className: "btn small ghost", type: "button", onclick: () => { namingFace = null; refreshDetails(); } }, "Cancel")),
+        !p.editable && h("small", { className: "muted" }, "It goes to whoever shared this album."),
+        h("datalist", { id: "face-names" }, names().filter((n) => !(p.people || []).includes(n)).map((n) => h("option", { value: n }))));
+    }
+    const unknown = faces.filter((f) => !f.name).length;
+    return h("div", { className: "faces-field" },
+      h("h3", {}, faces.length === 1 ? "Face" : "Faces",
+        unknown > 0 && canName && h("span", { className: "muted" }, ` · ${unknown === 1 ? "1 still needs a name" : `${unknown} still need names`}`)),
+      h("ul", { className: "faces", "aria-label": "Faces in this photo" }, faces.map(tile)),
+      form,
+      !p.editable && status);
   }
 
   // --- For editors: the details become a form, saved field by field. ---
@@ -1004,7 +1186,7 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       status.textContent = e.message;
       return false;
     }
-    applyChange(p, field, field === "place" ? JSON.stringify(value) : value);
+    applyChange(p, field, typeof value === "object" ? JSON.stringify(value) : value);
     p.pending = true;
     p.mine = true;
     status.className = "edit-status ok";
@@ -1084,6 +1266,40 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
         p.lat !== null && p.lat !== undefined && h("small", { className: "muted" }, "On the map")),
     );
 
+    /** Show this photo the way the website has it now (a version was added or taken back). */
+    const refresh = async () => {
+      const d = await getJson(`/albums/${p.album}/album.json`);
+      const fresh = d.photos.find((q) => q.id === p.id);
+      if (!fresh) return;
+      for (const k of ["version", "originalLabel", "ow", "oh"]) delete p[k];
+      Object.assign(p, fresh);
+      p._text = undefined;
+      edited(p, false);
+      if (photos[index] === p) {
+        comparing = false;
+        render();
+      }
+    };
+    const takeBack = async (id) => {
+      await getJson(`/api/albums/${p.album}/uploads/${id}`, { method: "DELETE" });
+      await refresh();
+    };
+    const version = p.canUpload && !p.uploaded && h("div", { className: "edit-field" }, h("span", {}, "Restored or colorized"),
+      p.version && h("p", { className: "version-note" },
+        `${VERSION_TEXT[p.version.kind] || "New"} version added by ${p.version.mine ? "you" : p.version.by}.`),
+      h("div", { className: "place-row" },
+        h("button", {
+          className: "btn small", type: "button",
+          onclick: () => addVersion(p, async (id) => {
+            await refresh();
+            toast("New version added.", () => takeBack(id));
+          }),
+        }, icon("ai", "sm"), "Add a Restored Version"),
+        p.version && p.version.mine && h("button", {
+          className: "btn small ghost", type: "button",
+          onclick: () => takeBack(p.version.id).then(() => toast("Version taken back."), (e) => toast(e.message)),
+        }, icon("undo", "sm"), "Take It Back")));
+
     const note = p.uploaded ? h("p", { className: "pending-note" }, icon("plus", "sm"),
       h("span", {}, `Added here by ${p.mine ? "you" : p.uploadedBy}. It goes into the family archive the next time it's updated.`))
       : p.pending && h("p", { className: "pending-note" }, icon("undo", "sm"),
@@ -1121,8 +1337,10 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       text("title", "Title", p.title, false),
       text("date_text", "When", p.date, false, "Like “summer 1958”, “about 1940” or “June 3, 1952”"),
       place,
+      facesRow(p, status),
       people,
       text("description", "Story", p.story, true),
+      version,
       status,
       note,
       showAlbum && p.album && h("div", { className: "row-field" }, icon("album"),
@@ -1173,7 +1391,10 @@ function makeViewer({ backLabel, showAlbum, onChange, close, names, edited, rest
       photos = list;
       index = null;
     }
-    if (i !== index) comparing = false;
+    if (i !== index) {
+      comparing = false;
+      namingFace = null;
+    }
     index = i;
     render();
     onChange(photos[i]);
@@ -1201,7 +1422,7 @@ function compare(p) {
     if (!w || !hgt) return;
     if (!sameShape) {
       const half = (w - 24) / 2;
-      area.replaceChildren(...[[p.original, "Original scan", p.ow / p.oh], [p.src, "This version", p.w / p.h]].map(([src, label, a]) => {
+      area.replaceChildren(...[[p.original, p.originalLabel || "Original scan", p.ow / p.oh], [p.src, "This version", p.w / p.h]].map(([src, label, a]) => {
         const box = fit(a, half, hgt - 36);
         return h("figure", { style: { width: `${box.width}px`, margin: "0 12px", textAlign: "center" } },
           h("img", { src, alt: label, style: { width: `${box.width}px`, height: `${box.height}px` } }),
@@ -1222,7 +1443,7 @@ function compare(p) {
     });
     area.replaceChildren(h("div", { className: "compare-frame", style: { width: `${box.width}px`, height: `${box.height}px` } },
       h("img", { src: p.src, alt: "This version", draggable: false }), before, line,
-      h("span", { className: "compare-tag left" }, "Original scan"), h("span", { className: "compare-tag right" }, "This version"), range));
+      h("span", { className: "compare-tag left" }, p.originalLabel || "Original scan"), h("span", { className: "compare-tag right" }, "This version"), range));
     setSplit(50);
   };
   new ResizeObserver(draw).observe(area);

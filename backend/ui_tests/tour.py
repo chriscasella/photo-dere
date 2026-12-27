@@ -725,7 +725,7 @@ def main() -> int:
     try:
         wait_for_server()
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", headless=True)
+            browser = p.chromium.launch(channel=os.environ.get("UI_TOUR_BROWSER", "msedge"), headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on("pageerror", lambda e: errors.append(f"{e}\n{e.stack}"))
             page.on("response", lambda r: r.status == 404 and errors.append(f"404: {r.url}"))

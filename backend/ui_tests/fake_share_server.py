@@ -11,6 +11,7 @@ whether R2 is turned on in the fake account."""
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -20,10 +21,11 @@ sys.path.insert(0, str(BACKEND / "tests"))
 import uvicorn  # noqa: E402
 from fastapi.routing import APIRoute  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
+from test_joined import HOST, dads_website  # noqa: E402
 from test_share_publish import FakeCloudflare  # noqa: E402
 
 from app.main import app  # noqa: E402
-from app.share import service  # noqa: E402
+from app.share import joined, service  # noqa: E402
 from app.state import state  # noqa: E402
 
 fake = FakeCloudflare()
@@ -85,5 +87,14 @@ def leave_answer(a: Answer):
 for path, route in (("/__fake/answer", leave_answer), ("/__fake/edit", leave_edit), ("/__fake/r2", set_r2)):
     app.router.routes.insert(0, APIRoute(path, route, methods=["POST"]))
 
+def family_sign_in():
+    """What the desktop app's sign-in window does, without the window."""
+    return {"ok": True, "site": joined.sign_in(HOST, "chris@example.com")}
+
+
+app.router.routes.insert(0, APIRoute("/__fake/sign-in", family_sign_in, methods=["POST"]))
+
 if __name__ == "__main__":
-    uvicorn.run(app, port=int(sys.argv[1]), log_level="warning")
+    with tempfile.TemporaryDirectory() as tmp, dads_website(Path(tmp)) as dad:
+        joined.transport_factory = lambda: dad
+        uvicorn.run(app, port=int(sys.argv[1]), log_level="warning")

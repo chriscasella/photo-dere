@@ -157,7 +157,11 @@ function photoQuery(sort: SortOrder, f: Filters) {
   return params.toString();
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status = 0) {
+    super(message);
+  }
+}
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -181,7 +185,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     } catch {
       /* keep the generic message */
     }
-    throw new ApiError(message);
+    throw new ApiError(message, res.status);
   }
   return res.json() as Promise<T>;
 }
@@ -814,6 +818,60 @@ export const shareApi = {
   resolveConflict: (id: number, use: "web" | "archive") =>
     request<{ ok: boolean; job_id: number | null }>("POST", `/api/share/conflicts/${id}`, { use }),
   checkUploads: () => request<{ uploads: ShareStatus["uploads"]; job_id: number | null }>("POST", "/api/share/uploads/check"),
+};
+
+// --- Albums other people share with this person, on their family websites ---
+
+export interface FamilySite {
+  host: string;
+  title: string;
+  email: string; // signed in as
+}
+
+export interface FamilyAlbum {
+  slug: string;
+  name: string;
+  count: number;
+  cover: string | null; // a path on the website: see familyPicture
+}
+
+export interface FamilyAlbumView {
+  name: string;
+  editable: boolean;
+  can_upload: boolean;
+  photos: {
+    id: string;
+    title: string;
+    date: string;
+    thumb: string | null;
+    waiting: boolean; // uploaded there, not in its owner's archive yet
+    ai: boolean;
+    photo_id: number | null; // this archive's copy
+  }[];
+}
+
+/** Which photo on a family website a photo here was copied from. */
+export interface FamilyLink {
+  host: string;
+  slug: string;
+  photo: string;
+}
+
+export const familyPicture = (host: string, path: string) =>
+  `/api/family/${host}/picture?path=${encodeURIComponent(path)}`;
+
+export const isSignedOut = (e: unknown) => e instanceof ApiError && e.status === 401;
+
+export const familyApi = {
+  sites: () => request<{ sites: FamilySite[] }>("GET", "/api/family"),
+  forget: (host: string) => request<{ sites: FamilySite[] }>("DELETE", `/api/family/${host}`),
+  albums: (host: string) => request<{ albums: FamilyAlbum[] }>("GET", `/api/family/${host}/albums`),
+  album: (host: string, slug: string) => request<FamilyAlbumView>("GET", `/api/family/${host}/albums/${slug}`),
+  copy: (host: string, slug: string, photos: string[]) =>
+    request<{ job_id: number }>("POST", `/api/family/${host}/albums/${slug}/copy`, { photos }),
+  link: (photoId: number) => request<{ link: FamilyLink | null }>("GET", `/api/photos/${photoId}/family`),
+  send: (photoId: number, to: { host: string; slug: string; version_id: number; as_version: boolean }) =>
+    request<{ job_id: number }>("POST", `/api/photos/${photoId}/family`, to),
 };
 
 export const SHARE_JOBS = ["share_setup", "share_publish", "share_remove", "share_sync"];

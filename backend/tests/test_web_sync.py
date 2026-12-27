@@ -126,7 +126,7 @@ def test_a_change_made_in_both_places_waits_for_a_choice(client, fake, site):
     site.add(a, "date_text", "the year the barn burned", "1958")
     site.add(b, "title", "Boat", "")  # nobody else touched this one
     result = _sync(client)
-    assert result == {"applied": 1, "conflicts": 2, "added": 0, "published": True}
+    assert result == {"applied": 1, "conflicts": 2, "added": 0, "versions": 0, "published": True}
     assert _photo(client, site.ids[0])["title"] == "Dad's dock", "the archive's value stays"
     assert _photo(client, site.ids[1])["title"] == "Boat"
     assert site.db.execute("SELECT COUNT(*) FROM edits").fetchone()[0] == 0
@@ -151,6 +151,61 @@ def test_a_change_made_in_both_places_waits_for_a_choice(client, fake, site):
     assert _photo(client, site.ids[0])["date_text"] == "1958"
     assert client.get("/api/share/conflicts").json()["conflicts"] == []
     assert client.get("/api/share").json()["new_conflicts"] == 0
+
+
+
+def _face(client, photo_id, x=0.3):
+    with client.archive.db() as conn:
+        return conn.execute("INSERT INTO face_tags (photo_id, bbox_json, embedding_blob, score) VALUES (?, ?, ?, 0.9)",
+                            (photo_id, json.dumps([x, 0.2, 0.2, 0.2]), bytes(2048))).lastrowid
+
+
+def _face_name(client, face_id):
+    with client.archive.db() as conn:
+        row = conn.execute("SELECT pe.name, f.confirmed FROM face_tags f LEFT JOIN persons pe ON pe.id = f.person_id "
+                           "WHERE f.id = ?", (face_id,)).fetchone()
+    return row[0] if row[1] else None
+
+
+def test_a_face_named_on_the_website_is_named_in_the_archive(client, fake, site):
+    a, b, _ = site.uuids
+    face = _face(client, site.ids[0])
+    elsewhere = _face(client, site.ids[2])
+    site.add(a, "face_name", {"face": face, "name": "Aunt  Rose"})
+    site.add(b, "face_name", {"face": elsewhere, "name": "Nobody"})  # not a face in that photo: dropped
+    result = _sync(client)
+    assert result["applied"] == 2 and result["conflicts"] == 0
+    assert _face_name(client, face) == "Aunt Rose"
+    assert _face_name(client, elsewhere) is None
+    assert _photo(client, site.ids[0])["people"] == ["Joe", "Aunt Rose"]
+    assert _photo(client, site.ids[1])["people"] == []
+    last = client.get("/api/history/last").json()["last"]
+    assert last["by"] == "Aunt Amy"
+    # Undone like any change: the person comes off the photo and the face is unnamed.
+    assert client.post("/api/history/undo", headers=H).status_code == 200
+    assert _photo(client, site.ids[0])["people"] == ["Joe"]
+    assert _face_name(client, face) is None
+
+
+def test_a_face_named_in_both_places_waits_for_a_choice(client, fake, site):
+    from app import facematch
+
+    a, _, _ = site.uuids
+    face, same = _face(client, site.ids[0]), _face(client, site.ids[0], x=0.6)
+    facematch.name_faces(client.archive, [face], "Grandma")  # named in the app after Amy looked
+    facematch.name_faces(client.archive, [same], "Joe")
+    site.add(a, "face_name", {"face": face, "name": "Aunt Rose"})
+    site.add(a, "face_name", {"face": same, "name": "joe"})  # agrees: nothing to do
+    result = _sync(client)
+    assert result["conflicts"] == 1
+    assert _face_name(client, face) == "Grandma"
+    (c,) = client.get("/api/share/conflicts").json()["conflicts"]
+    assert (c["field"], c["label"], c["web"], c["archive"]) == ("face_name", "name of a face", "Aunt Rose", "Grandma")
+
+    assert client.post(f"/api/share/conflicts/{c['id']}", json={"use": "web"}, headers=H).status_code == 200
+    assert _face_name(client, face) == "Aunt Rose"
+    people = _photo(client, site.ids[0])["people"]
+    assert "Aunt Rose" in people and "Grandma" not in people and "Joe" in people
 
 
 def test_a_sync_cut_short_never_applies_a_change_twice(client, fake, site):
@@ -180,7 +235,7 @@ def test_a_sync_cut_short_never_applies_a_change_twice(client, fake, site):
 
 def test_nothing_waiting_publishes_nothing(client, fake, site):
     deploys = fake.events.count("deploy")
-    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
     assert fake.events.count("deploy") == deploys
 
 
@@ -274,7 +329,48 @@ def test_uploads_are_imported_into_their_album_then_removed_from_the_website(cli
     assert fake.acl()[site.slug]["count"] == 4
 
     # A second sync finds nothing.
-    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "published": False}
+    assert _sync(client) == {"applied": 0, "conflicts": 0, "added": 0, "versions": 0, "published": False}
+
+
+def _version(fake, site, uid, photo, data, kind="colorize", model=""):
+    _upload(fake, site, uid, data)
+    site.db.execute("INSERT INTO upload_versions (id, photo, kind, model) VALUES (?, ?, ?, ?)", (uid, photo, kind, model))
+    site.db.commit()
+
+
+def test_an_uploaded_version_joins_its_photo(client, fake, site):
+    good, broken, gone = "u" + "5" * 24, "u" + "6" * 24, "u" + "7" * 24
+    _version(fake, site, good, site.uuids[0], _jpeg(5))
+    _version(fake, site, broken, site.uuids[1], b"not a picture", "restore")
+    _version(fake, site, gone, "9" * 32, _jpeg(6))
+    result = _sync(client)
+    assert (result["versions"], result["added"], result["conflicts"]) == (1, 0, 1)
+
+    # The same photo, now with a version that's shown; the original is still there.
+    assert len(client.get(f"/api/photos?album={site.album}").json()["photos"]) == 3
+    original, version = client.get(f"/api/photos/{site.ids[0]}/versions").json()["versions"]
+    assert original["kind"] == "original" and not original["shown"]
+    assert (version["kind"], version["label"], version["is_ai"], version["shown"]) == ("colorize", "Colorized by Aunt Amy", True, True)
+    assert (version["width"], version["height"]) == (320, 240)
+    assert len(client.get(f"/api/photos/{site.ids[1]}/versions").json()["versions"]) == 1
+
+    (bucket,) = fake.buckets
+    assert fake.buckets[bucket]["objects"] == {}
+    for table in ("uploads", "upload_versions"):
+        assert site.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_a_version_collected_by_a_sync_cut_short_is_not_added_twice(client, fake, site):
+    uid = "u" + "8" * 24
+    _version(fake, site, uid, site.uuids[0], _jpeg(8), "restore", "Some AI")
+    fake.fail[("PUT", r"/workers/scripts/[^/]+$")] = (500, 1)
+    assert _wait(client, client.post("/api/share/sync", headers=H).json()["job_id"])["status"] == "failed"
+    with client.archive.db() as conn:  # cut short even earlier, before it was remembered
+        conn.execute("DELETE FROM web_uploads")
+    fake.fail.clear()
+    _sync(client)
+    versions = client.get(f"/api/photos/{site.ids[0]}/versions").json()["versions"]
+    assert [(v["kind"], v["model"]) for v in versions] == [("original", None), ("restore", "Some AI")]
 
 
 def test_an_upload_collected_by_a_sync_cut_short_is_not_imported_twice(client, fake, site):

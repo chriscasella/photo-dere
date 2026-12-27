@@ -17,6 +17,8 @@ const RUNNING_LABEL: Record<string, string> = {
   share_publish: "Updating the family website",
   share_remove: "Taking the family website down",
   share_sync: "Bringing in changes from the family website",
+  joined_copy: "Copying photos from a family album",
+  joined_send: "Sending to a family album",
 };
 
 const ICON: Record<string, LucideIcon> = {
@@ -31,11 +33,13 @@ const ICON: Record<string, LucideIcon> = {
   share_publish: Globe,
   share_remove: Globe,
   share_sync: Globe,
+  joined_copy: Download,
+  joined_send: Globe,
 };
 
 /** A sync that found nothing on the website (it runs every few minutes). */
 const emptySync = (job: Job) =>
-  job.type === "share_sync" && job.status === "done" && !job.result?.applied && !job.result?.added && !job.result?.conflicts;
+  job.type === "share_sync" && job.status === "done" && !job.result?.applied && !job.result?.added && !job.result?.versions && !job.result?.conflicts;
 
 /** Housekeeping the app starts by itself: listed, but never counted as new or announced. */
 export const isQuiet = (job: Job) =>
@@ -140,11 +144,23 @@ export function describe(job: Job): { text: string; tone: Tone } {
       const parts = [];
       if (r?.applied) parts.push(plural(r.applied, "change", "changes"));
       if (r?.added) parts.push(plural(r.added, "new photo", "new photos"));
-      const text = parts.length ? `From the family website: ${parts.join(" and ")}.` : "Nothing new on the family website.";
+      if (r?.versions) parts.push(plural(r.versions, "restored or colorized version", "restored or colorized versions"));
+      const text = parts.length ? `From the family website: ${parts.join(", ")}.` : "Nothing new on the family website.";
       return r?.conflicts
         ? { text: `${text} ${plural(r.conflicts, "change needs", "changes need")} a choice: see Albums, Changes from the website.`, tone: "warn" }
         : { text, tone: "ok" };
     }
+    case "joined_copy":
+      if (s === "done") {
+        return {
+          text: `Copied ${plural(r?.copied ?? 0, "photo", "photos")} from the family album${r?.failed ? `; ${plural(r.failed, "photo", "photos")} couldn't be copied` : ""}.`,
+          tone: r?.failed ? "warn" : "ok",
+        };
+      }
+      return outcome("", "Copying from the family album was stopped.", "Copying from the family album didn't work");
+    case "joined_send":
+      return outcome(r?.version ? "Your version was sent to the family album." : "The photo was sent to the family album.",
+        "Sending was stopped.", "Sending to the family album didn't work");
     case "rebuild_cache":
       return s === "failed"
         ? { text: "Some photos couldn't be prepared for viewing.", tone: "warn" }
